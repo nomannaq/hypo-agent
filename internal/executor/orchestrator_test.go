@@ -203,7 +203,10 @@ func TestOrchestratorSeesSupervisorProgress(t *testing.T) {
 	if _, err := k.Run(t.Context(), "root", ResponsiveWorkflowName, input); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(system, "You supervise the other work in this chat") || !strings.Contains(system, progress) {
+	if !strings.Contains(system, progress) {
 		t.Fatalf("system prompt lacks the progress view:\n%s", system)
+	}
+	if !strings.Contains(system, "only when the supervisor progress view confirms") {
+		t.Fatalf("system prompt lacks the rule for reporting progress:\n%s", system)
 	}
 }
