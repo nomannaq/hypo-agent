@@ -13,7 +13,10 @@ import {
     MessageBubble,
     MessageBubbleContent,
 } from '@/components/agents/message-bubble';
-import { type AgentActivityItem } from '@/components/agents/agent-activity';
+import {
+    AgentActivity,
+    type AgentActivityStep,
+} from '@/components/agents/agent-activity';
 import {
     ToolApproval,
     type ToolApprovalStatus,
@@ -141,6 +144,7 @@ type Turn = {
     retryPrompt?: string;
     events?: AgentEvent[];
     status?: 'queued' | 'working' | 'done' | 'error';
+    startedAt?: number; // performance.now() when the first event arrived
     seconds?: number; // how long the run took
 };
 
@@ -160,7 +164,7 @@ const loadTurns = (): Turn[] => {
                       text: 'The page reloaded before the run started.',
                   }
                 : t.status === 'working' || t.status === 'queued'
-                  ? { ...t, events: [], messages: [] }
+                  ? { ...t, events: [], messages: [], startedAt: undefined }
                   : t,
         );
     } catch {
@@ -424,31 +428,18 @@ const approvalParameters = (call: ToolCall) => {
     return params;
 };
 
-// The run's steps so far, as AgentActivity items.
-const activityItems = (
-    events: AgentEvent[],
-    working: boolean,
-): AgentActivityItem[] => {
-    const items: AgentActivityItem[] = [];
+type ToolStep = AgentActivityStep & { failed: boolean };
+
+const activityItems = (events: AgentEvent[], working: boolean): ToolStep[] => {
+    const items: ToolStep[] = [];
     events.forEach((e, i) => {
-        if (e.kind !== 'model_reply') return;
-        if (
-            !e.tool_calls?.some((call) =>
-                call.name.startsWith('deep_research_'),
-            )
-        ) {
-            items.push({
-                id: `model-${i}`,
-                type: 'step',
-                label: 'Asked the model',
-                status: 'complete',
-            });
-        }
+        if (e.kind !== 'model_reply' || !e.tool_calls?.length) return;
         const next = events.findIndex(
             (event, index) => index > i && event.kind === 'model_reply',
         );
         const batch = events.slice(i + 1, next === -1 ? undefined : next);
-        for (const call of e.tool_calls ?? []) {
+        for (const call of e.tool_calls) {
+            // A chat message is shown as a message, not counted as work.
             if (call.name === 'send_message') continue;
             const result = batch.find(
                 (event) =>
@@ -460,31 +451,25 @@ const activityItems = (
             const answered = batch.some(
                 (e) => e.kind === 'approval_decided' && e.call_id === call.id,
             );
+            const failed = result?.is_error === true;
             items.push({
                 id: `tool-${i}-${call.id}`,
                 type: 'step',
                 label: toolLabel(call, !!result),
-                status: result ? 'complete' : 'active',
-                meta: result?.is_error
+                status: result ? 'complete' : working ? 'active' : 'pending',
+                failed,
+                meta: failed
                     ? 'failed'
-                    : asked && !answered
-                      ? call.name === 'ask_user'
-                          ? 'waiting for your answer'
-                          : 'needs your approval'
-                      : undefined,
+                    : !result && !working
+                      ? 'did not finish'
+                      : asked && !answered
+                        ? call.name === 'ask_user'
+                            ? 'waiting for your answer'
+                            : 'needs your approval'
+                        : undefined,
             });
         }
     });
-    const waitingOnTool = items.some(
-        (it) => it.type === 'step' && it.status === 'active',
-    );
-    if (working && !waitingOnTool)
-        items.push({
-            id: 'model-next',
-            type: 'step',
-            label: 'Asking the model',
-            status: 'active',
-        });
     return items;
 };
 
@@ -500,50 +485,96 @@ export default function Agent(props: AgentProps) {
     );
 }
 
-function RunActivity({ turn, connected }: { turn: Turn; connected: boolean }) {
-    if (
-        turn.cancelling ||
-        (turn.lifecycle?.cancel_requested &&
-            turn.status !== 'error' &&
-            turn.status !== 'done')
-    ) {
-        return (
-            <p role="status" className="text-sm text-muted-foreground">
-                Stopping…
-            </p>
-        );
-    }
-    const background =
-        turn.lifecycle?.background_research ??
-        (turn.backgroundResearch || turn.deepResearch);
+const isStopping = (turn: Turn) =>
+    turn.cancelling || turn.lifecycle?.cancel_requested;
+
+function runStatusLabel(turn: Turn, connected: boolean, items: ToolStep[]) {
+    if (turn.status !== 'queued' && turn.status !== 'working') return;
+    if (isStopping(turn)) return 'Stopping…';
     if (turn.status === 'queued') {
-        let label = background ? 'Research will start shortly' : 'Queued';
+        const background =
+            turn.lifecycle?.background_research ??
+            (turn.backgroundResearch || turn.deepResearch);
         if (!turn.runId)
-            label = connected ? 'Sending…' : 'Waiting for connection…';
-        else if (turn.lifecycle?.status === 'starting') label = 'Starting…';
-        else if (turn.lifecycle?.waiting_for === 'capacity')
-            label = background
+            return connected ? 'Sending…' : 'Waiting for connection…';
+        if (turn.lifecycle?.status === 'starting') return 'Starting…';
+        if (turn.lifecycle?.waiting_for === 'capacity')
+            return background
                 ? 'Research will start when another finishes'
                 : 'Waiting for a chat slot';
-        return (
-            <p role="status" className="text-sm text-muted-foreground">
-                {label}
-            </p>
+        return background ? 'Research will start shortly' : 'Queued';
+    }
+    return (
+        items.findLast((item) => item.status === 'active')?.label ?? 'Thinking…'
+    );
+}
+
+const elapsedSeconds = (startedAt: number) =>
+    Math.round((performance.now() - startedAt) / 1000);
+
+function RunWorkSummary({
+    items,
+    startedAt,
+    seconds,
+}: {
+    items: ToolStep[];
+    startedAt?: number;
+    seconds?: number;
+}) {
+    const [elapsed, setElapsed] = useState(() =>
+        startedAt === undefined ? 0 : elapsedSeconds(startedAt),
+    );
+    useEffect(() => {
+        if (startedAt === undefined || seconds !== undefined) return;
+        const timer = setInterval(
+            () => setElapsed(elapsedSeconds(startedAt)),
+            1000,
+        );
+        return () => clearInterval(timer);
+    }, [startedAt, seconds]);
+
+    const duration = seconds ?? (startedAt === undefined ? undefined : elapsed);
+    const summary = [
+        `${items.length} ${items.length === 1 ? 'step' : 'steps'}`,
+    ];
+    if (duration !== undefined) {
+        const minutes = Math.floor(duration / 60);
+        summary.push(
+            minutes ? `${minutes}m ${duration % 60}s` : `${duration}s`,
         );
     }
-    const working = turn.status === 'working';
-    const items = activityItems(turn.events ?? [], working);
-    const activeTool = items.findLast(
-        (item) =>
-            item.type === 'step' &&
-            item.status === 'active' &&
-            item.id.startsWith('tool-'),
+    const failed = items.filter((item) => item.failed).length;
+    if (failed) summary.push(`${failed} failed`);
+
+    // The live status is separate so the step list can stay collapsed during work.
+    return (
+        <AgentActivity
+            items={items}
+            status="complete"
+            summary={summary.join(' · ')}
+        />
     );
-    return working ? (
-        <p role="status" className="text-sm text-muted-foreground">
-            {activeTool?.type === 'step' ? activeTool.label : 'Thinking…'}
-        </p>
-    ) : null;
+}
+
+function RunActivity({ turn, connected }: { turn: Turn; connected: boolean }) {
+    const items = activityItems(turn.events ?? [], turn.status === 'working');
+    const label = runStatusLabel(turn, connected, items);
+    return (
+        <>
+            {label && (
+                <p role="status" className="text-sm text-muted-foreground">
+                    {label}
+                </p>
+            )}
+            {items.length > 0 && (
+                <RunWorkSummary
+                    items={items}
+                    startedAt={turn.startedAt}
+                    seconds={turn.seconds}
+                />
+            )}
+        </>
+    );
 }
 
 function Chat({
@@ -566,9 +597,22 @@ function Chat({
     const [legacyLimit] = useState(() =>
         Math.max(0, ...turns.map((t) => t.id + 1)),
     );
-    const loading = turns.some(
+    const activeRuns = turns.filter(
         (t) => t.status === 'working' || t.status === 'queued',
     );
+    const loading = activeRuns.length > 0;
+    // Stop ends the chat reply first; background research survives it and
+    // is stopped by a later press once nothing else is running.
+    const stoppable = activeRuns.filter((t) => t.runId && !isStopping(t));
+    const foreground = stoppable.filter(
+        (t) =>
+            !(
+                t.lifecycle?.background_research ??
+                (t.backgroundResearch || t.deepResearch)
+            ),
+    );
+    const stoppableRuns = foreground.length ? foreground : stoppable;
+    const [promptValue, setPromptValue] = useState('');
     const socket = useRef<WebSocket | null>(null);
     const chat = useRef(conversationID);
     const pending = useRef(new Map<string, QueuedPrompt>());
@@ -778,11 +822,13 @@ function Chat({
                 } else if (frame.type === 'event') {
                     if (frame.seq <= subscription.after) return;
                     subscription.after = frame.seq;
-                    subscription.started ??= performance.now();
+                    const startedAt = (subscription.started ??=
+                        performance.now());
                     const e = { ...frame.event, seq: frame.seq };
                     update(subscription.replyId, (t) => ({
                         ...t,
                         status: 'working',
+                        startedAt,
                         events: [...(t.events ?? []), e],
                         text:
                             e.kind === 'failed'
@@ -794,10 +840,7 @@ function Chat({
                     const seconds =
                         subscription.started === undefined
                             ? 0
-                            : Math.round(
-                                  (performance.now() - subscription.started) /
-                                      1000,
-                              );
+                            : elapsedSeconds(subscription.started);
                     update(subscription.replyId, (t) => ({
                         ...t,
                         status:
@@ -1087,21 +1130,6 @@ function Chat({
                                                     connected={connected}
                                                 />
                                             ) : null}
-                                            {turn.runId &&
-                                                (turn.status === 'queued' ||
-                                                    turn.status ===
-                                                        'working') &&
-                                                !turn.cancelling && (
-                                                    <button
-                                                        type="button"
-                                                        className="text-sm text-muted-foreground underline-offset-4 hover:underline"
-                                                        onClick={() =>
-                                                            void stopRun(turn)
-                                                        }
-                                                    >
-                                                        Stop run
-                                                    </button>
-                                                )}
                                             {turn.status === 'error' && (
                                                 <p
                                                     role="alert"
@@ -1160,9 +1188,21 @@ function Chat({
                     className="mx-auto mt-2 w-full max-w-3xl"
                 >
                     <PromptInput
+                        className="[&_button:focus-visible]:outline-2 [&_button:focus-visible]:outline-ring"
                         disabled={changingChat}
+                        value={promptValue}
+                        onValueChange={setPromptValue}
+                        loading={
+                            !promptValue.trim() && stoppableRuns.length > 0
+                        }
+                        labels={{ stop: 'Stop' }}
+                        onStop={() => {
+                            for (const turn of stoppableRuns)
+                                void stopRun(turn);
+                        }}
                         onSubmit={(prompt) => {
                             submit(prompt);
+                            setPromptValue('');
                             if (deepResearch) toggleDeepResearch();
                         }}
                         leadingAction={
