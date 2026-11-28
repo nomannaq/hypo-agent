@@ -7,8 +7,12 @@ package conformance
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -45,6 +49,10 @@ func Run(t *testing.T, newHarness func(t *testing.T) Harness) {
 		"AwaitTimesOutAndReplays":       awaitTimeout,
 		"SleepIsSkippedOnReplay":        sleepReplay,
 		"SpawnedChildReturnsResult":     spawn,
+		"WaitReportsChildAndReplays":    waitChild,
+		"WaitReceivesBufferedSignal":    waitSignal,
+		"WaitTimesOutAndReplays":        waitTimeout,
+		"WorkerLossDuringWaitResumes":   waitRestart,
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) { test(t, newHarness(t)) })
@@ -226,5 +234,261 @@ func spawn(t *testing.T, h Harness) {
 	}
 	if out := mustRun(t, h, "r1", "parent"); string(out) != "abab" {
 		t.Fatalf("replayed child result %q, want abab", out)
+	}
+}
+
+func waitChild(t *testing.T, h Harness) {
+	h.Register("child", func(_ kernel.Ctx, in []byte) ([]byte, error) { return in, nil })
+	h.Register("parent", func(c kernel.Ctx, _ []byte) ([]byte, error) {
+		first, err := c.Spawn("child", []byte("result"))
+		if err != nil {
+			return nil, err
+		}
+		ready, err := c.Wait([]kernel.Future{first}, []string{"absent"}, 5*time.Second)
+		if err != nil {
+			return nil, err
+		}
+		if ready.Future != 0 || ready.Signal != "" || len(ready.Payload) != 0 {
+			return nil, fmt.Errorf("first wait selected %+v, want child 0", ready)
+		}
+		out, err := first.Get(c)
+		if err != nil {
+			return nil, err
+		}
+		second, err := c.Spawn("child", nil)
+		if err != nil {
+			return nil, err
+		}
+		third, err := c.Spawn("child", nil)
+		if err != nil {
+			return nil, err
+		}
+		// Both children are ready before the next Wait. Include the already
+		// reported child to check that it is skipped.
+		for _, f := range []kernel.Future{second, third} {
+			if _, err := f.Get(c); err != nil {
+				return nil, err
+			}
+		}
+		for _, want := range []int{1, 2} {
+			ready, err := c.Wait([]kernel.Future{first, third, second}, []string{"buffered"}, 5*time.Second)
+			if err != nil {
+				return nil, err
+			}
+			if ready.Future != want {
+				return nil, fmt.Errorf("tie selected %+v, want child %d", ready, want)
+			}
+		}
+		// The child-first tie-break must leave the signal for Await.
+		payload, err := c.Await("buffered", 5*time.Second)
+		if err != nil {
+			return nil, err
+		}
+		return append(out, payload...), nil
+	})
+	if err := h.Signal(t.Context(), "r1", "buffered", []byte("/signal")); err != nil {
+		t.Fatal(err)
+	}
+	if out := mustRun(t, h, "r1", "parent"); string(out) != "result/signal" {
+		t.Fatalf("first run returned %q, want result/signal", out)
+	}
+	h.Restart()
+	if out := mustRun(t, h, "r1", "parent"); string(out) != "result/signal" {
+		t.Fatalf("replay returned %q, want result/signal", out)
+	}
+}
+
+// registerHeldChild gives the parent a child whose completion it controls
+// through the release activity.
+func registerHeldChild(h Harness) <-chan struct{} {
+	release := make(chan struct{})
+	started := make(chan struct{}, 1)
+	var once sync.Once
+	h.RegisterActivity("hold", func(ctx context.Context, _ []byte) ([]byte, error) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		select {
+		case <-release:
+			return []byte("child result"), nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	})
+	h.RegisterActivity("release", func(context.Context, []byte) ([]byte, error) {
+		once.Do(func() { close(release) })
+		return nil, nil
+	})
+	h.Register("child", func(c kernel.Ctx, _ []byte) ([]byte, error) {
+		return c.Call("hold", "hold", nil)
+	})
+	return started
+}
+
+func waitSignal(t *testing.T, h Harness) {
+	registerHeldChild(h)
+	h.Register("parent", func(c kernel.Ctx, _ []byte) ([]byte, error) {
+		f, err := c.Spawn("child", nil)
+		if err != nil {
+			return nil, err
+		}
+		// This signal arrives after the two candidates, so both are buffered
+		// when Wait checks them.
+		if _, err := c.Await("begin", 5*time.Second); err != nil {
+			return nil, err
+		}
+		fs := []kernel.Future{f}
+		ready, err := c.Wait(fs, []string{"priority", "earlier"}, time.Second)
+		if err != nil {
+			return nil, err
+		}
+		if ready.Future != -1 || ready.Signal != "priority" || !slices.Equal(ready.Payload, []byte{0, 255}) {
+			return nil, fmt.Errorf("buffered wait selected %+v, want priority with payload [0 255]", ready)
+		}
+		if payload, err := c.Await("earlier", 5*time.Second); err != nil || string(payload) != "other" {
+			return nil, fmt.Errorf("other signal: payload %q, err %v", payload, err)
+		}
+		if _, err := c.Call("release", "release", nil); err != nil {
+			return nil, err
+		}
+		ready, err = c.Wait(fs, []string{"priority"}, 5*time.Second)
+		if err != nil {
+			return nil, err
+		}
+		if ready.Future != 0 || ready.Signal != "" {
+			return nil, fmt.Errorf("second wait selected %+v, want child 0", ready)
+		}
+		return f.Get(c)
+	})
+	for _, sig := range []struct {
+		name    string
+		payload []byte
+	}{
+		{"earlier", []byte("other")},
+		{"priority", []byte{0, 255}},
+		{"begin", nil},
+	} {
+		if err := h.Signal(t.Context(), "r1", sig.name, sig.payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if out := mustRun(t, h, "r1", "parent"); string(out) != "child result" {
+			t.Fatalf("child result %q", out)
+		}
+	}
+}
+
+func waitTimeout(t *testing.T, h Harness) {
+	h.Register("wf", func(c kernel.Ctx, _ []byte) ([]byte, error) {
+		ready, err := c.Wait(nil, []string{"never"}, 20*time.Millisecond)
+		if ready.Future != -1 || ready.Signal != "" || len(ready.Payload) != 0 {
+			return nil, fmt.Errorf("timed-out wait reported %+v", ready)
+		}
+		return nil, err
+	})
+	for range 2 {
+		if _, err := h.Run(t.Context(), "r1", "wf", nil); !errors.Is(err, kernel.ErrTimeout) {
+			t.Fatalf("err = %v, want ErrTimeout", err)
+		}
+	}
+}
+
+func waitRestart(t *testing.T, h Harness) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	childStarted := registerHeldChild(h)
+	checkpoint := make(chan struct{}, 1)
+	h.RegisterActivity("checkpoint", func(context.Context, []byte) ([]byte, error) {
+		select {
+		case checkpoint <- struct{}{}:
+		default:
+		}
+		return nil, nil
+	})
+	h.Register("wf", func(c kernel.Ctx, _ []byte) ([]byte, error) {
+		first, err := c.Wait(nil, []string{"first"}, 5*time.Second)
+		if err != nil {
+			return nil, err
+		}
+		f, err := c.Spawn("child", nil)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := c.Call("checkpoint", "checkpoint", nil); err != nil {
+			return nil, err
+		}
+		fs := []kernel.Future{f}
+		second, err := c.Wait(fs, []string{"second"}, 0)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := c.Call("release", "release", nil); err != nil {
+			return nil, err
+		}
+		third, err := c.Wait(fs, nil, 5*time.Second)
+		if err != nil {
+			return nil, err
+		}
+		if out, err := f.Get(c); err != nil || string(out) != "child result" {
+			return nil, fmt.Errorf("resumed child: result %q, err %v", out, err)
+		}
+		return json.Marshal([]kernel.Ready{first, second, third})
+	})
+	if err := h.Signal(ctx, "r1", "first", []byte("before")); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		out []byte
+		err error
+	}
+	started := make(chan result, 1)
+	go func() {
+		out, err := h.Run(ctx, "r1", "wf", nil)
+		started <- result{out, err}
+	}()
+	select {
+	case <-checkpoint:
+	case <-ctx.Done():
+		t.Fatal("workflow never reached the checkpoint before its second wait")
+	}
+	select {
+	case <-childStarted:
+	case <-ctx.Done():
+		t.Fatal("child never started")
+	}
+	// Let the checkpoint complete and the workflow park in its second Wait
+	// before restarting the worker. Its only signal is sent after Restart.
+	select {
+	case r := <-started:
+		t.Fatalf("workflow returned before the second signal: %s, %v", r.out, r.err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	h.Restart()
+	if err := h.Signal(ctx, "r1", "second", []byte("after")); err != nil {
+		t.Fatal(err)
+	}
+	want, err := json.Marshal([]kernel.Ready{
+		{Future: -1, Signal: "first", Payload: []byte("before")},
+		{Future: -1, Signal: "second", Payload: []byte("after")},
+		{Future: 0},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case r := <-started:
+		if !errors.Is(r.err, kernel.ErrCanceled) && (r.err != nil || !bytes.Equal(r.out, want)) {
+			t.Fatalf("interrupted run returned %s, %v, want %s or ErrCanceled", r.out, r.err, want)
+		}
+	case <-ctx.Done():
+		t.Fatal("interrupted workflow did not return")
+	}
+	for range 2 {
+		out, err := h.Run(ctx, "r1", "wf", nil)
+		if err != nil || !bytes.Equal(out, want) {
+			t.Fatalf("resumed run returned %s, %v, want %s", out, err, want)
+		}
 	}
 }

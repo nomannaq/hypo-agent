@@ -33,7 +33,7 @@ Inertia (gonertia) + React 19 + Tailwind 4 frontend, Nebius Token Factory
 | `internal/kernel`: `Ctx` contract | **Done** |
 | `internal/kernel/memkernel` | **Done**: passes the conformance suite |
 | `internal/kernel/temporalkernel` | **Done**: passes the same suite on a Temporal dev server, plus a worker-loss chaos test |
-| `internal/kernel/conformance` | **Done**: 8 tests, run against both kernels, mutation-checked |
+| `internal/kernel/conformance` | **Done**: 12 tests, run against both kernels, mutation-checked |
 | `internal/model`: Nebius client | **Done**: tool calling, retry/backoff, `OnUsage` metering, live smoke test |
 | `internal/executor`: agent loop | **Done**: guards, crash-resume test |
 | `cmd/server`: auth, sessions, runs | **Done**: the chat socket queues durable runs and streams events; the HTTP and SSE run API is also available |
@@ -209,18 +209,22 @@ sequence of calls.
 
 ### Conformance suite
 
-`internal/kernel/conformance` is the definition of correct kernel behaviour:
-call replay, resume after losing the worker mid-call (`Harness.Restart`),
-nondeterminism detection, stable
-`Now`/`Rand`, signals (including ones sent before `Await`), timeouts, sleep
-skipped on replay, and spawned children. Every kernel calls
+`internal/kernel/conformance` has 12 tests covering call replay,
+resume after worker loss (`Harness.Restart`), nondeterminism detection,
+stable `Now`/`Rand`, buffered signals, timeouts, sleep skipped on replay,
+and spawned children. `Wait` replays the selected child, consumed signal
+and payload, or timeout. It reports each child once and leaves its result
+available through `Get`. When several cases are ready, it picks children
+in slice order, then signals in slice order, then the timeout. `Wait` and
+`Await` consume from the same buffers. Every kernel calls
 `conformance.Run` from its own `_test.go`. A new kernel is done when this
 suite passes, not before.
 
-It has been checked against deliberately broken kernels: memkernel with replay
-disabled fails 5 of the 8 tests; temporalkernel with an unjournaled `Now`, an
-unjournaled `Rand` seed, or no step-name activity ID each fails the intended
-test.
+Disabling memkernel replay failed five of the original eight tests.
+Unjournaled `Now`, an unjournaled `Rand` seed, and missing step-name activity
+IDs each failed the intended Temporal test.
+Clearing memkernel's recorded `Wait` winner caused the buffered-signal
+test to fail on replay.
 
 On Temporal the suite runs on a hermetic dev server
 (`testsuite.StartDevServer`; the CLI is downloaded on first run, and the tests

@@ -14,7 +14,7 @@ import (
 )
 
 var (
-	// ErrTimeout is returned by Await when no signal arrives in time.
+	// ErrTimeout is returned by Await and Wait when their timeout elapses.
 	ErrTimeout = errors.New("kernel: await timed out")
 	// ErrNondeterminism means replay reached a journal entry recorded by a
 	// different call (another step or activity name, or a Sleep where a Call
@@ -58,6 +58,18 @@ type Ctx interface {
 	// timeout elapses, whichever comes first.
 	Await(signal string, timeout time.Duration) ([]byte, error)
 
+	// Wait blocks until a child future completes, a named signal arrives, or
+	// timeout elapses. Replay returns the same outcome. When multiple cases
+	// are ready, it chooses children in futures order, then signals in signals
+	// order, then the timeout.
+	//
+	// Pass futures from Spawn in this run. Wait skips futures it has already
+	// reported. Get on a reported future returns immediately, including when
+	// the child failed. Signals share Await's buffer and consumption rules.
+	// A nonpositive timeout waits indefinitely. Expiry returns ErrTimeout,
+	// and an interrupted wait returns an error wrapping ErrCanceled.
+	Wait(futures []Future, signals []string, timeout time.Duration) (Ready, error)
+
 	// Spawn starts a child run (a sub-agent) and returns a handle to it.
 	Spawn(workflow string, input []byte) (Future, error)
 
@@ -68,6 +80,13 @@ type Ctx interface {
 	// Rand returns a journaled, replay-safe random source. Never use an
 	// unseeded math/rand.Rand in workflow code.
 	Rand() *rand.Rand
+}
+
+// Ready identifies the child or signal selected by Wait.
+type Ready struct {
+	Future  int    // index into futures of the completed child, or -1
+	Signal  string // name of the signal received, "" otherwise
+	Payload []byte // the signal payload
 }
 
 // Future is a handle to a child run started with Spawn.
