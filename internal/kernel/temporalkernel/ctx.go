@@ -157,6 +157,68 @@ func (c *workflowCtx) Await(signal string, timeout time.Duration) ([]byte, error
 	}
 }
 
+func (c *workflowCtx) Wait(futures []kernel.Future, signals []string, timeout time.Duration) (kernel.Ready, error) {
+	none := kernel.Ready{Future: -1}
+	children := make([]*future, len(futures))
+	for i, f := range futures {
+		child, ok := f.(*future)
+		if !ok || child == nil {
+			return none, fmt.Errorf("temporalkernel: Wait needs futures from Spawn, got %T", f)
+		}
+		children[i] = child
+	}
+
+	sel := workflow.NewSelector(c.ctx)
+	for _, child := range children {
+		if !child.reported {
+			sel.AddFuture(child.f, func(workflow.Future) {})
+		}
+	}
+	channels := make([]workflow.ReceiveChannel, len(signals))
+	for i, signal := range signals {
+		channels[i] = workflow.GetSignalChannel(c.ctx, signal)
+		// The selector leaves its selected message in the channel until a
+		// receive. Poll below so a higher-priority case can win while the
+		// message stays available to the next Wait or Await.
+		sel.AddReceive(channels[i], func(workflow.ReceiveChannel, bool) {})
+	}
+	var timer workflow.Future
+	if timeout > 0 {
+		timerCtx, cancelTimer := workflow.WithCancel(c.ctx)
+		defer cancelTimer()
+		timer = workflow.NewTimer(timerCtx, timeout)
+		sel.AddFuture(timer, func(workflow.Future) {})
+	}
+	if done := c.ctx.Done(); done != nil {
+		sel.AddReceive(done, func(workflow.ReceiveChannel, bool) {})
+	}
+
+	for {
+		if err := c.ctx.Err(); err != nil {
+			return none, fromTemporal(err)
+		}
+		for i, child := range children {
+			if !child.reported && child.f.IsReady() {
+				child.reported = true
+				return kernel.Ready{Future: i}, nil
+			}
+		}
+		for i, ch := range channels {
+			var payload []byte
+			if ch.ReceiveAsync(&payload) {
+				return kernel.Ready{Future: -1, Signal: signals[i], Payload: payload}, nil
+			}
+		}
+		if timer != nil && timer.IsReady() {
+			if err := timer.Get(c.ctx, nil); err != nil {
+				return none, fromTemporal(err)
+			}
+			return none, kernel.ErrTimeout
+		}
+		sel.Select(c.ctx)
+	}
+}
+
 func (c *workflowCtx) Spawn(workflowName string, input []byte) (kernel.Future, error) {
 	id := fmt.Sprintf("%s/%d", c.RunID(), c.spawnSeq)
 	c.spawnSeq++
@@ -182,8 +244,9 @@ func (c *workflowCtx) Rand() *rand.Rand {
 }
 
 type future struct {
-	id string
-	f  workflow.ChildWorkflowFuture
+	id       string
+	f        workflow.ChildWorkflowFuture
+	reported bool
 }
 
 func (f *future) RunID() string { return f.id }
