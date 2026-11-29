@@ -344,6 +344,7 @@ func (s *server) followRun(ctx context.Context, id string, after int, send func(
 	next := 0
 	checkRun := false
 	var previous runLifecycle
+	var lastEventAt time.Time
 	for {
 		// Read the lifecycle before the events so a concurrent terminal
 		// commit cannot be mistaken for a missing final event.
@@ -378,8 +379,9 @@ func (s *server) followRun(ctx context.Context, id string, after int, send func(
 		}
 		checkRun = false
 
-		rows, err := s.db.Query(ctx, `SELECT e.seq, e.event, COALESCE(m.body, '')
-			FROM run_events e LEFT JOIN run_assistant_messages($1, $2) m USING (seq)
+		rows, err := s.db.Query(ctx, `SELECT e.seq, e.event, COALESCE(m.body, ''), e.created_at, r.background_research
+			FROM run_events e JOIN agent_runs r ON r.id = e.run_id
+			LEFT JOIN run_assistant_messages($1, $2) m USING (seq)
 			WHERE e.run_id = $1 AND e.seq >= $2 ORDER BY e.seq`, id, next)
 		if err != nil {
 			log.Printf("run %s: reading events: %v", id, err)
@@ -389,7 +391,9 @@ func (s *server) followRun(ctx context.Context, id string, after int, send func(
 			var seq int
 			var e agent.Event
 			var message string
-			if err := rows.Scan(&seq, &e, &message); err != nil || seq != next {
+			var createdAt time.Time
+			var background bool
+			if err := rows.Scan(&seq, &e, &message, &createdAt, &background); err != nil || seq != next {
 				break // a bad row or a gap: stop here and read again on the next wake
 			}
 			if st, err = agent.Reduce(st, e); err != nil {
@@ -397,9 +401,15 @@ func (s *server) followRun(ctx context.Context, id string, after int, send func(
 				log.Printf("run %s: event %d: %v", id, seq, err)
 				return
 			}
+			lastEventAt = createdAt
 			next++
 			if seq > after {
-				if err := send(runFrame{Type: "event", RunID: id, Seq: seq, Event: &publicRunEvent{e, message}}); err != nil {
+				frame := runFrame{Type: "event", RunID: id, Seq: seq, Event: &publicRunEvent{e, message}}
+				if st.Status == agent.Done || st.Status == agent.Stopped {
+					frame.FinishedAt = runTimestamp(createdAt)
+					frame.BackgroundResearch = background
+				}
+				if err := send(frame); err != nil {
 					rows.Close()
 					return
 				}
@@ -416,7 +426,7 @@ func (s *server) followRun(ctx context.Context, id string, after int, send func(
 			_ = send(runFrame{Type: "end", RunID: id})
 			return
 		case stopped:
-			_ = send(runFrame{Type: "error", RunID: id, Error: failure})
+			_ = send(runFrame{Type: "error", RunID: id, Error: failure, FinishedAt: runTimestamp(lastEventAt)})
 			return
 		}
 
