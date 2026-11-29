@@ -11,6 +11,7 @@ import (
 	"golang.org/x/net/websocket"
 
 	"nomanqureshi.dev/hpyo-agent/internal/agent"
+	"nomanqureshi.dev/hpyo-agent/internal/executor"
 	"nomanqureshi.dev/hpyo-agent/internal/runtime"
 )
 
@@ -170,6 +171,8 @@ func chatAdmissionError(err error) string {
 		return "This conversation is unavailable."
 	case errors.Is(err, runtime.ErrRequestConflict):
 		return "This request was already used for a different prompt."
+	case errors.Is(err, executor.ErrEnrichmentInput), errors.Is(err, errEnrichmentRetry):
+		return err.Error()
 	case errors.Is(err, errInvalidRun):
 		return "The prompt could not be queued. Check its length and try again."
 	default:

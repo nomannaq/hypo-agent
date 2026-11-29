@@ -251,13 +251,14 @@ func IsScheduledWorkflow(name string) bool {
 }
 
 type Input struct {
-	Workflow            string          `json:"workflow,omitempty"`
-	History             []agent.Message `json:"history,omitempty"`
-	Prompt              string          `json:"prompt"`
-	Skills              *skills.Catalog `json:"skills,omitempty"`
-	ActiveResearch      []string        `json:"active_research,omitempty"`
-	QueuedResearch      []string        `json:"queued_research,omitempty"`
-	ResearchStatusReply string          `json:"research_status_reply,omitempty"`
+	EnrichmentRetry     *EnrichmentRetry `json:"enrichment_retry,omitempty"`
+	Workflow            string           `json:"workflow,omitempty"`
+	History             []agent.Message  `json:"history,omitempty"`
+	Prompt              string           `json:"prompt"`
+	Skills              *skills.Catalog  `json:"skills,omitempty"`
+	ActiveResearch      []string         `json:"active_research,omitempty"`
+	QueuedResearch      []string         `json:"queued_research,omitempty"`
+	ResearchStatusReply string           `json:"research_status_reply,omitempty"`
 	// Progress is the dispatcher's snapshot of this chat's unfinished runs.
 	// It travels in the input, so replay sees the same view.
 	Progress string `json:"progress,omitempty"`

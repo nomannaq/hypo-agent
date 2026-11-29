@@ -1,5 +1,5 @@
 import { Head, router } from '@inertiajs/react';
-import { Telescope } from 'lucide-react';
+import { MessageSquare, Table2, Telescope } from 'lucide-react';
 import {
     motion,
     type MotionValue,
@@ -8,6 +8,8 @@ import {
 } from 'motion/react';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { AssistantMarkdown } from '@/components/assistant-markdown';
+import { EnrichmentPreview } from '@/components/enrichment-preview';
+import { EnrichmentResultActions } from '@/components/enrichment-result-actions';
 import {
     Message,
     MessageContent,
@@ -34,6 +36,13 @@ import { QuestionCard } from '@/components/question-card';
 import { MessageScroller } from '@/components/agents/message-scroller';
 import { PromptInput } from '@/components/agents/prompt-input';
 import { VoiceOrb } from '@/components/agents/voice-orb';
+import {
+    Select,
+    SelectContent,
+    SelectItem,
+    SelectTrigger,
+    SelectValue,
+} from '@/components/ui/select';
 import { AgentAvatar } from '@/components/agent-avatar';
 import { ComposerGlow } from '@/components/composer-glow';
 import { SPRING_LAYOUT } from '@/lib/ease';
@@ -57,6 +66,7 @@ type Turn = {
     messages?: string[];
     runId?: string;
     deepResearch?: boolean;
+    enrichment?: boolean;
     backgroundResearch?: boolean;
     createdAt?: string;
     finishedAt?: string;
@@ -114,6 +124,7 @@ type StoredRun = {
     status: 'queued' | 'starting' | 'running' | 'succeeded' | 'failed';
     scheduled?: boolean;
     deep_research?: boolean;
+    enrichment?: boolean;
     background_research?: boolean;
     created_at?: string;
     finished_at?: string;
@@ -140,6 +151,7 @@ const restoreRuns = (runs: StoredRun[]): Turn[] =>
             children: run.children,
             runId: run.id,
             deepResearch: run.deep_research,
+            enrichment: run.enrichment,
             backgroundResearch: run.background_research,
             createdAt: run.created_at,
             finishedAt: run.finished_at,
@@ -157,6 +169,7 @@ const restoreRuns = (runs: StoredRun[]): Turn[] =>
 
 const isBackground = (turn: Turn) =>
     turn.deepResearch ||
+    turn.enrichment ||
     turn.lifecycle?.background_research ||
     turn.backgroundResearch;
 
@@ -210,7 +223,13 @@ function placeReports(turns: Turn[]) {
             .trim();
         const excerpt =
             prompt.length > 64 ? `${prompt.slice(0, 64).trimEnd()}…` : prompt;
-        const label = failed ? 'Research failed' : 'Research finished';
+        const label = turn.enrichment
+            ? failed
+                ? 'Enrichment failed'
+                : 'Enrichment finished'
+            : failed
+              ? 'Research failed'
+              : 'Research finished';
         const report = {
             id: reportID(turn),
             lead: excerpt ? `${label} · ${excerpt}` : label,
@@ -273,10 +292,34 @@ type ChatFrame =
     | { type: 'error'; run_id: string; error?: string; finished_at?: string }
     | { type: 'ping' | 'pong' };
 
+const runModes = [
+    {
+        value: 'chat',
+        label: 'Chat',
+        icon: MessageSquare,
+        color: 'text-muted-foreground',
+    },
+    {
+        value: 'research',
+        label: 'Deep research',
+        icon: Telescope,
+        color: 'text-cyan-700 dark:text-cyan-400',
+    },
+    {
+        value: 'enrichment',
+        label: 'Enrichment',
+        icon: Table2,
+        color: 'text-violet-700 dark:text-violet-400',
+    },
+] as const;
+
+type RunMode = (typeof runModes)[number]['value'];
+
 type QueuedPrompt = {
     replyId: number;
     prompt: string;
-    deepResearch: boolean;
+    mode: RunMode;
+    retrySource?: string;
     sentOn?: WebSocket;
     initialHistory?: { role: Turn['from']; content: string }[];
 };
@@ -432,13 +475,13 @@ const approvalParameters = (call: ToolCall) => {
 };
 
 export default function Agent(props: AgentProps) {
-    const [deepResearch, setDeepResearch] = useState(false);
+    const [mode, setMode] = useState<RunMode>('chat');
     return (
         <Chat
             key={props.conversationID || (props.newChat ? 'new' : 'legacy')}
             {...props}
-            deepResearch={deepResearch}
-            toggleDeepResearch={() => setDeepResearch((active) => !active)}
+            mode={mode}
+            setMode={setMode}
         />
     );
 }
@@ -470,12 +513,14 @@ function Chat({
     conversationID,
     runs,
     newChat,
-    deepResearch,
-    toggleDeepResearch,
+    mode,
+    setMode,
 }: AgentProps & {
-    deepResearch: boolean;
-    toggleDeepResearch: () => void;
+    mode: RunMode;
+    setMode: (mode: RunMode) => void;
 }) {
+    const deepResearch = mode === 'research';
+    const enrichment = mode === 'enrichment';
     const [legacy] = useState(
         () => !conversationID && !newChat && loadTurns().length > 0,
     );
@@ -501,6 +546,7 @@ function Chat({
     const foreground = stoppable.filter((t) => !isBackground(t));
     const stoppableRuns = foreground.length ? foreground : stoppable;
     const [promptValue, setPromptValue] = useState('');
+    const [previewText, setPreviewText] = useState<string>();
     const socket = useRef<WebSocket | null>(null);
     const chat = useRef(conversationID);
     const pending = useRef(new Map<string, QueuedPrompt>());
@@ -582,7 +628,9 @@ function Chat({
                         request_id: requestId,
                         conversation_id: chat.current,
                         prompt: task.prompt,
-                        deep_research: task.deepResearch,
+                        deep_research: task.mode === 'research',
+                        enrichment: task.mode === 'enrichment',
+                        enrichment_retry: task.retrySource,
                         initial_history: chat.current
                             ? undefined
                             : task.initialHistory,
@@ -809,9 +857,9 @@ function Chat({
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
-    const submit = (prompt: string, researchMode = deepResearch) => {
-        const text = prompt.trim();
-        if (!text || navigating.current) return;
+    const submit = (prompt: string, runMode = mode, retrySource?: string) => {
+        const text = runMode === 'enrichment' ? prompt : prompt.trim();
+        if (!text.trim() || navigating.current) return false;
         const userId = nextId.current++;
         const replyId = nextId.current++;
         const initialHistory =
@@ -833,7 +881,8 @@ function Chat({
         pending.current.set(crypto.randomUUID(), {
             replyId,
             prompt: text,
-            deepResearch: researchMode,
+            mode: runMode,
+            retrySource,
             initialHistory,
         });
 
@@ -846,10 +895,28 @@ function Chat({
                 text: '',
                 status: 'queued',
                 retryPrompt: text,
-                deepResearch: researchMode,
+                deepResearch: runMode === 'research',
+                enrichment: runMode === 'enrichment',
             },
         ]);
         if (socket.current) sendPending(socket.current);
+        return true;
+    };
+
+    const enrichmentActions = (turn: Turn) => {
+        const { runId, retryPrompt } = turn;
+        if (!turn.enrichment || !runId || turn.status !== 'done') return null;
+        return (
+            <EnrichmentResultActions
+                key={runId}
+                runId={runId}
+                onRetry={
+                    retryPrompt
+                        ? () => submit(retryPrompt, 'enrichment', runId)
+                        : undefined
+                }
+            />
+        );
     };
 
     const renderRequest = (turn: Turn, req: UserRequest) => {
@@ -975,6 +1042,9 @@ function Chat({
                                                                     turn.journal
                                                                 }
                                                             />
+                                                            {enrichmentActions(
+                                                                turn.journal,
+                                                            )}
                                                         </>
                                                     )}
                                                 </div>
@@ -1029,6 +1099,13 @@ function Chat({
                                                                             turn
                                                                         }
                                                                     />
+                                                                )}
+                                                            {item.seq ===
+                                                                turn.events?.at(
+                                                                    -1,
+                                                                )?.seq &&
+                                                                enrichmentActions(
+                                                                    turn,
                                                                 )}
                                                         </div>
                                                     ) : (
@@ -1131,8 +1208,11 @@ function Chat({
                                                         onClick={() =>
                                                             submit(
                                                                 turn.retryPrompt!,
-                                                                turn.deepResearch ??
-                                                                    false,
+                                                                turn.enrichment
+                                                                    ? 'enrichment'
+                                                                    : turn.deepResearch
+                                                                      ? 'research'
+                                                                      : 'chat',
                                                             )
                                                         }
                                                     >
@@ -1184,6 +1264,25 @@ function Chat({
                             Reconnecting…
                         </p>
                     )}
+                    {enrichment && (
+                        <p className="mb-1.5 px-2 text-xs text-muted-foreground">
+                            Paste CSV with an identifier in the first column and
+                            up to 10 rows. Row data is sent to Tavily to
+                            research blank fields.{' '}
+                            <button
+                                type="button"
+                                disabled={!!promptValue.trim()}
+                                className="underline underline-offset-2 disabled:hidden"
+                                onClick={() =>
+                                    setPromptValue(
+                                        'Company domain,Headquarters,Founded\nmozilla.org,,',
+                                    )
+                                }
+                            >
+                                Insert example
+                            </button>
+                        </p>
+                    )}
                     <PromptInput
                         className="bg-background/60 shadow-lg backdrop-blur-xl [&_button:focus-visible]:outline-2 [&_button:focus-visible]:outline-ring"
                         disabled={changingChat}
@@ -1192,32 +1291,72 @@ function Chat({
                         loading={
                             !promptValue.trim() && stoppableRuns.length > 0
                         }
-                        labels={{ stop: 'Stop' }}
+                        labels={{
+                            stop: 'Stop',
+                            ...(enrichment && { send: 'Preview table' }),
+                        }}
                         onStop={() => {
                             for (const turn of stoppableRuns)
                                 void stopRun(turn);
                         }}
                         onSubmit={(prompt) => {
-                            submit(prompt);
-                            setPromptValue('');
-                            if (deepResearch) toggleDeepResearch();
+                            if (enrichment) {
+                                setPreviewText(promptValue || prompt);
+                                return;
+                            }
+                            if (submit(prompt)) {
+                                setPromptValue('');
+                                setMode('chat');
+                            }
                         }}
                         leadingAction={
-                            <>
-                                <button
-                                    type="button"
-                                    aria-pressed={deepResearch}
+                            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+                                <Select
+                                    value={mode}
                                     disabled={changingChat}
-                                    onClick={toggleDeepResearch}
-                                    title="Search multiple sources and review the evidence before answering"
-                                    className="inline-flex h-8 items-center gap-1.5 rounded-full border border-transparent px-2.5 text-xs font-medium text-muted-foreground hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 aria-pressed:border-primary/25 aria-pressed:bg-primary/10 aria-pressed:text-primary"
+                                    onValueChange={(value) => {
+                                        const option = runModes.find(
+                                            (item) => item.value === value,
+                                        );
+                                        if (option) setMode(option.value);
+                                    }}
                                 >
-                                    <Telescope
-                                        aria-hidden="true"
-                                        className="size-3.5"
-                                    />
-                                    Deep research
-                                </button>
+                                    <SelectTrigger
+                                        aria-label="Response mode"
+                                        size="sm"
+                                        className="rounded-full border-transparent px-2.5 text-xs font-medium shadow-none hover:bg-muted dark:bg-transparent dark:hover:bg-muted"
+                                    >
+                                        <SelectValue />
+                                    </SelectTrigger>
+                                    <SelectContent
+                                        side="top"
+                                        align="start"
+                                        sideOffset={8}
+                                        avoidCollisions
+                                        className="min-w-40 rounded-xl motion-reduce:animate-none"
+                                    >
+                                        {runModes.map(
+                                            ({
+                                                value,
+                                                label,
+                                                icon: Icon,
+                                                color,
+                                            }) => (
+                                                <SelectItem
+                                                    key={value}
+                                                    value={value}
+                                                    textValue={label}
+                                                >
+                                                    <Icon
+                                                        aria-hidden
+                                                        className={`size-3.5 ${color}`}
+                                                    />
+                                                    {label}
+                                                </SelectItem>
+                                            ),
+                                        )}
+                                    </SelectContent>
+                                </Select>
                                 {latestUsage && (
                                     <ContextMeter
                                         limit={CONTEXT_LIMIT}
@@ -1237,15 +1376,30 @@ function Chat({
                                         }}
                                     />
                                 )}
-                            </>
+                            </div>
                         }
                         placeholder={
                             deepResearch
                                 ? 'What should we research in depth?'
-                                : 'Describe a hypothesis to research…'
+                                : enrichment
+                                  ? 'Paste CSV with headers and blank fields…'
+                                  : 'Describe a hypothesis to research…'
                         }
                     />
                 </ComposerGlow>
+                {previewText !== undefined && (
+                    <EnrichmentPreview
+                        text={previewText}
+                        onClose={() => setPreviewText(undefined)}
+                        onConfirm={(csv) => {
+                            if (submit(csv, 'enrichment')) {
+                                setPreviewText(undefined);
+                                setPromptValue('');
+                                setMode('chat');
+                            }
+                        }}
+                    />
+                )}
             </div>
         </>
     );

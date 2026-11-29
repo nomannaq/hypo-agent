@@ -49,6 +49,7 @@ func childEventsTestServer(t *testing.T) *server {
 	for _, migration := range []string{
 		"20261119191023_create_users.sql",
 		"20261120223657_create_run_events.sql",
+		"20261121174419_create_run_artifacts.sql",
 		"20261122004308_durable_conversations.sql",
 		"20261122005314_add_memory.sql",
 		"20261122012539_one_shot_schedules.sql",

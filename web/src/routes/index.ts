@@ -14,6 +14,9 @@ export const agent = route('/agent');
 export const agentChat = (id: string) =>
     `${agent.url()}?chat=${encodeURIComponent(id)}`;
 export const newAgentChat = () => `${agent.url()}?new=1`;
+export const enrichmentPreview = route('/api/enrichment/preview', 'post').url;
+export const enrichmentResult = (id: string) =>
+    `/api/runs/${encodeURIComponent(id)}/enrichment`;
 export const schedules = route('/schedules');
 export const cancelSchedule = (id: string) =>
     route(`/api/schedules/${encodeURIComponent(id)}`, 'delete')();

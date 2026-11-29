@@ -243,6 +243,12 @@ func main() {
 	temporalkernel.RegisterWorkflow(w, executor.DeepResearchWorkflowV3, runner.DeepResearchWorkflow, temporalkernel.DefaultOptions)
 	temporalkernel.RegisterWorkflow(w, executor.DeepResearchWorkflowV4, runner.DeepResearchWorkflow, temporalkernel.DefaultOptions)
 	temporalkernel.RegisterWorkflow(w, executor.DeepResearchWorkerName, deepWorker.Workflow, temporalkernel.DefaultOptions)
+	temporalkernel.RegisterWorkflow(w, executor.EnrichmentWorkflowName, runner.EnrichmentWorkflow, temporalkernel.DefaultOptions)
+	temporalkernel.RegisterWorkflow(w, executor.EnrichmentWorkflowV2, runner.EnrichmentWorkflow, temporalkernel.DefaultOptions)
+	temporalkernel.RegisterActivity(w, executor.EnrichmentResultActivityName, executor.EnrichmentResultActivity(saveEnrichmentResult(db)))
+	for name, fn := range executor.EnrichmentActivities(enrichmentSubmitter(db, web), web.ResearchStatus) {
+		temporalkernel.RegisterActivity(w, name, fn)
+	}
 	for name, fn := range withOrchestration.Activities() {
 		temporalkernel.RegisterActivity(w, name, fn)
 	}

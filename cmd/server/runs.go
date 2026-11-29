@@ -32,12 +32,14 @@ const pingEvery = 15 * time.Second
 
 // Older HTTP clients can still send their own message history.
 type runRequest struct {
-	ConversationID string               `json:"conversation_id"`
-	RequestID      string               `json:"request_id"`
-	Prompt         string               `json:"prompt"`
-	DeepResearch   bool                 `json:"deep_research"`
-	Messages       []chatHistoryMessage `json:"messages"`
-	InitialHistory []chatHistoryMessage `json:"initial_history"`
+	ConversationID  string               `json:"conversation_id"`
+	RequestID       string               `json:"request_id"`
+	Prompt          string               `json:"prompt"`
+	DeepResearch    bool                 `json:"deep_research"`
+	Enrichment      bool                 `json:"enrichment"`
+	EnrichmentRetry string               `json:"enrichment_retry,omitempty"`
+	Messages        []chatHistoryMessage `json:"messages"`
+	InitialHistory  []chatHistoryMessage `json:"initial_history"`
 }
 
 type chatHistoryMessage struct {
@@ -51,6 +53,36 @@ func (s *server) admitRun(ctx context.Context, owner int64, in runRequest) (runt
 	req := runtime.Request{
 		ID: "run-" + rand.Text(), Owner: owner, RequestID: in.RequestID,
 		Input: executor.Input{Workflow: executor.ResponsiveWorkflowName, Skills: s.skills},
+	}
+	if strings.HasPrefix(in.RequestID, "retry-enrichment/") {
+		return runtime.Receipt{}, errInvalidRun
+	}
+	if in.EnrichmentRetry != "" {
+		if !in.Enrichment || in.ConversationID == "" || len(in.EnrichmentRetry) > 64 {
+			return runtime.Receipt{}, errInvalidRun
+		}
+		result, err := s.readEnrichmentResult(ctx, owner, in.EnrichmentRetry)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && (result.conversation != in.ConversationID || !result.table.Retryable())) {
+			return runtime.Receipt{}, errEnrichmentRetry
+		}
+		if err != nil {
+			return runtime.Receipt{}, err
+		}
+		in.Prompt = result.prompt
+		req.Input.EnrichmentRetry = &executor.EnrichmentRetry{RunID: in.EnrichmentRetry, Result: result.table}
+		req.RequestID = retryEnrichmentRequestID(in.EnrichmentRetry)
+	}
+	if in.Enrichment {
+		if in.DeepResearch || in.Messages != nil {
+			return runtime.Receipt{}, errInvalidRun
+		}
+		if len(in.Prompt) > 32<<10 {
+			return runtime.Receipt{}, errInvalidRun
+		}
+		if err := executor.ValidateEnrichment(in.Prompt); err != nil {
+			return runtime.Receipt{}, err
+		}
+		req.Input.Workflow = executor.EnrichmentWorkflowV2
 	}
 	if in.DeepResearch {
 		req.Input.Workflow = executor.DeepResearchWorkflowV4
@@ -72,6 +104,9 @@ func (s *server) admitRun(ctx context.Context, owner int64, in runRequest) (runt
 		req.Input.Prompt = in.Messages[n-1].Content
 	} else {
 		req.Input.Prompt = strings.TrimSpace(in.Prompt)
+		if in.Enrichment {
+			req.Input.Prompt = in.Prompt
+		}
 		if req.Input.Prompt == "" || len(req.Input.Prompt) > 32<<10 ||
 			len(in.ConversationID) > 64 || len(in.RequestID) > 64 || strings.TrimSpace(in.RequestID) == "" {
 			return runtime.Receipt{}, errInvalidRun
@@ -105,6 +140,10 @@ func (s *server) startRun(w http.ResponseWriter, r *http.Request) {
 	receipt, err := s.admitRun(r.Context(), currentUser(r).ID, in)
 
 	switch {
+	case errors.Is(err, errEnrichmentRetry):
+		http.Error(w, err.Error(), http.StatusConflict)
+	case errors.Is(err, executor.ErrEnrichmentInput):
+		http.Error(w, err.Error(), http.StatusBadRequest)
 	case errors.Is(err, errInvalidRun):
 		http.Error(w, "bad request", http.StatusBadRequest)
 	case errors.Is(err, runtime.ErrQueueFull):
@@ -135,7 +174,7 @@ func (s *server) startWorkflow(ctx context.Context, id string, input []byte) err
 	switch workflowName {
 	case "":
 		workflowName = executor.WorkflowName
-	case executor.MemoryWorkflowName, executor.SkillsWorkflowName, executor.SchedulingWorkflowName, executor.ScheduledWorkflowName, executor.RecurringWorkflowName, executor.MessagingWorkflowName, executor.DiscoveryWorkflowName, executor.DeepResearchWorkflowName, executor.DeepResearchWorkflowV2, executor.DeepResearchWorkflowV3, executor.DeepResearchWorkflowV4, executor.OrchestratorWorkflowName, executor.ConversationalWorkflowName, executor.ResponsiveWorkflowName, executor.ScheduledWorkflowV2:
+	case executor.MemoryWorkflowName, executor.SkillsWorkflowName, executor.SchedulingWorkflowName, executor.ScheduledWorkflowName, executor.RecurringWorkflowName, executor.MessagingWorkflowName, executor.DiscoveryWorkflowName, executor.DeepResearchWorkflowName, executor.DeepResearchWorkflowV2, executor.DeepResearchWorkflowV3, executor.DeepResearchWorkflowV4, executor.OrchestratorWorkflowName, executor.ConversationalWorkflowName, executor.ResponsiveWorkflowName, executor.ScheduledWorkflowV2, executor.EnrichmentWorkflowName, executor.EnrichmentWorkflowV2:
 	default:
 		return fmt.Errorf("unknown workflow type %q", workflowName)
 	}
