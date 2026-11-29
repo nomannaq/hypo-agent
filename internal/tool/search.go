@@ -14,21 +14,24 @@ import (
 const (
 	defaultResults = 5
 	maxResults     = 10
-	braveEndpoint  = "https://api.search.brave.com/res/v1/web/search"
 )
 
-// Searcher is where web_search looks: the Brave Search API when BraveKey is
+// Searcher is where web_search looks: the Tavily Search API when TavilyKey is
 // set, then the SearXNG instance at SearXNG. Cache, if set, keeps formatted
-// results by normalized query so repeated queries skip both backends.
+// results by normalized query and also caches successful Tavily extracts.
 type Searcher struct {
-	SearXNG  string
-	BraveKey string
-	BraveURL string // tests; empty means the public API
-	Cache    func(ctx context.Context, key string, fetch func() (string, error)) (string, error)
+	SearXNG   string
+	TavilyKey string
+	TavilyURL string // tests; empty means the public API
+	Cache     func(ctx context.Context, key string, fetch func() (string, error)) (string, error)
 }
 
 // result is one search hit in the shape both backends are reduced to.
-type result struct{ Title, URL, Snippet string }
+type result struct {
+	Title   string `json:"title"`
+	URL     string `json:"url"`
+	Snippet string `json:"content"`
+}
 
 // errNoResults lets an empty answer fall through to the next backend and
 // keeps it out of the cache.
@@ -68,17 +71,17 @@ func WebSearch(s Searcher) Tool {
 		})
 }
 
-// search tries Brave, then SearXNG. It reports "no results" only when every
+// search tries Tavily, then SearXNG. It reports "no results" only when every
 // backend answered and found nothing; any failure is reported instead.
 func (s Searcher) search(ctx context.Context, query string, limit int) (string, error) {
 	var failures []error
-	if s.BraveKey != "" {
-		results, err := s.brave(ctx, query, limit)
+	if s.TavilyKey != "" {
+		results, err := s.tavilySearch(ctx, query, limit)
 		if err == nil {
 			return format(results, limit), nil
 		}
 		if !errors.Is(err, errNoResults) {
-			failures = append(failures, fmt.Errorf("brave: %w", err))
+			failures = append(failures, fmt.Errorf("tavily: %w", err))
 		}
 	}
 	results, err := fromSearXNG(ctx, s.SearXNG, query)
@@ -94,35 +97,19 @@ func (s Searcher) search(ctx context.Context, query string, limit int) (string, 
 	return "", fmt.Errorf("search unavailable: %w", errors.Join(failures...))
 }
 
-func (s Searcher) brave(ctx context.Context, query string, limit int) ([]result, error) {
-	endpoint := s.BraveURL
-	if endpoint == "" {
-		endpoint = braveEndpoint
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		endpoint+"?"+url.Values{"q": {query}, "count": {strconv.Itoa(limit)}}.Encode(), nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("X-Subscription-Token", s.BraveKey)
+func (s Searcher) tavilySearch(ctx context.Context, query string, limit int) ([]result, error) {
+	input := struct {
+		Query       string `json:"query"`
+		MaxResults  int    `json:"max_results"`
+		SearchDepth string `json:"search_depth"`
+	}{query, limit, "basic"}
 	var body struct {
-		Web struct {
-			Results []struct {
-				Title       string `json:"title"`
-				URL         string `json:"url"`
-				Description string `json:"description"`
-			} `json:"results"`
-		} `json:"web"`
+		Results []result `json:"results"`
 	}
-	if err := getJSON(req, &body); err != nil {
+	if err := s.tavily(ctx, "/search", input, &body); err != nil {
 		return nil, err
 	}
-	var results []result
-	for _, r := range body.Web.Results {
-		results = append(results, result{r.Title, r.URL, stripTags(r.Description)})
-	}
-	return nonEmpty(results)
+	return nonEmpty(body.Results)
 }
 
 func fromSearXNG(ctx context.Context, baseURL, query string) ([]result, error) {
@@ -132,20 +119,12 @@ func fromSearXNG(ctx context.Context, baseURL, query string) ([]result, error) {
 		return nil, err
 	}
 	var body struct {
-		Results []struct {
-			Title   string `json:"title"`
-			URL     string `json:"url"`
-			Content string `json:"content"`
-		} `json:"results"`
+		Results []result `json:"results"`
 	}
 	if err := getJSON(req, &body); err != nil {
 		return nil, fmt.Errorf("searxng: %w", err)
 	}
-	var results []result
-	for _, r := range body.Results {
-		results = append(results, result{r.Title, r.URL, r.Content})
-	}
-	return nonEmpty(results)
+	return nonEmpty(body.Results)
 }
 
 func getJSON(req *http.Request, into any) error {
@@ -179,9 +158,4 @@ func format(results []result, limit int) string {
 		}
 	}
 	return strings.TrimRight(b.String(), "\n")
-}
-
-// Brave marks query terms in snippets with <strong>.
-func stripTags(s string) string {
-	return strings.NewReplacer("<strong>", "", "</strong>", "").Replace(s)
 }

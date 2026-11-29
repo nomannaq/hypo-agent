@@ -9,8 +9,7 @@ import (
 	"time"
 )
 
-// Live checks against the compose services (`make up`): run with `make smoke`.
-// They skip unless the service's address is set.
+// Live checks run with `make smoke` and skip when their configuration is absent.
 
 func TestSmokeSearch(t *testing.T) {
 	base := os.Getenv("SEARXNG_URL")
@@ -27,6 +26,34 @@ func TestSmokeSearch(t *testing.T) {
 	}
 }
 
+func TestSmokeTavily(t *testing.T) {
+	key := os.Getenv("TAVILY_KEY")
+	if key == "" {
+		t.Skip("TAVILY_KEY not set")
+	}
+	s := Searcher{TavilyKey: key}
+	results, err := s.tavilySearch(t.Context(), "caffeine short-term memory", 3)
+	if err != nil {
+		t.Fatalf("Tavily search: %v", err)
+	}
+	if results[0].Title == "" || checkURL(results[0].URL) != nil {
+		t.Fatal("Tavily search returned an invalid result")
+	}
+	t.Logf("Tavily search returned %d results", len(results))
+
+	const pdf = "https://www.nber.org/system/files/working_papers/w24064/w24064.pdf"
+	out, err := s.extract(t.Context(), pdf)
+	if err != nil {
+		t.Fatalf("Tavily extract: %v", err)
+	}
+	_, rest, _ := strings.Cut(out, "\n")
+	finalURL, body, _ := strings.Cut(rest, "\n")
+	if checkURL(finalURL) != nil || len(strings.TrimSpace(body)) < 1000 {
+		t.Fatal("Tavily extract returned an invalid URL or too little PDF text")
+	}
+	t.Logf("Tavily extracted %d bytes from the NBER PDF", len(strings.TrimSpace(body)))
+}
+
 func TestSmokeBrowse(t *testing.T) {
 	base, token := os.Getenv("OBSCURA_URL"), os.Getenv("OBSCURA_CDP_TOKEN")
 	if base == "" || token == "" {
@@ -34,7 +61,7 @@ func TestSmokeBrowse(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	browse := Browse(base, token)
+	browse := Browse(base, token, Searcher{})
 
 	out, err := browse.Run(ctx, json.RawMessage(`{"url":"https://example.com"}`))
 	if err != nil {

@@ -66,8 +66,8 @@ web (React/Inertia) ◀──WebSocket──────▶ cmd/server ──sta
                                                                        │
                                    internal/executor  ◀── the only package that
                                    │     │      │          wires everything
-                     internal/agent   model   internal/tool ──▶ SearXNG (web_search)
-                     (pure reducer)  (Nebius)  (registry)    ──▶ Obscura (browse, CDP)
+                     internal/agent   model   internal/tool ──▶ Tavily / SearXNG (web_search)
+                     (pure reducer)  (Nebius)  (registry)    ──▶ Obscura / Tavily (browse)
 ```
 
 Each run's events land in `run_events` (written by the worker's
@@ -345,8 +345,8 @@ registry must be the same on every worker and must not change under live runs.
 
 | Tool | Backend | Notes |
 |---|---|---|
-| `web_search` | Brave Search API (`BRAVE_SEARCH_API_KEY`), then SearXNG (`SEARXNG_URL`) | `{query, limit}`; limit defaults to 5, capped at 10. Results are cached in `search_cache` for a day by normalized query |
-| `browse` | Obscura over CDP (`OBSCURA_URL`, `OBSCURA_CDP_TOKEN`) | `{url}`; reads a page in a fresh browser context: title, URL, Markdown. Stateless, so subagents use it freely |
+| `web_search` | Tavily Search API (`TAVILY_KEY`), then SearXNG (`SEARXNG_URL`) | `{query, limit}`; limit defaults to 5, capped at 10. Results are cached in `search_cache` for a day by result limit and normalized query |
+| `browse` | Obscura over CDP (`OBSCURA_URL`, `OBSCURA_CDP_TOKEN`), with Tavily Extract fallback | `{url}`; returns a title, final URL, and Markdown. Stateless, so subagents use it freely |
 | `browser_open` | Obscura | `{url}`; opens the run's session page (replacing any open one) |
 | `browser_snapshot` | Obscura | numbered interactive elements (`[3] button "Send"`, current values), then up to 8 KB of page Markdown |
 | `browser_click` / `_type` / `_select` / `_press` | Obscura | act on an element number; `_type` uses CDP `Input.insertText` (+ `submit` presses Enter); `_press` sends real CDP key events |
@@ -632,9 +632,13 @@ cd web && npm run typecheck && npm run lint
 32`), optional `NEBIUS_MODEL`, `NEBIUS_BASE_URL`, `TEMPORAL_ADDRESS` (default
 `localhost:7233`), `OBSCURA_URL` (default `http://localhost:9222`),
 `BROWSER_SESSION_URL` (default `http://127.0.0.1:9233`),
-`SEARXNG_URL` (default `http://localhost:8888`), and `BRAVE_SEARCH_API_KEY`
-(optional; queries go to Brave first, and SearXNG answers if Brave fails or
-finds nothing). Start the session service
+`SEARXNG_URL` (default `http://localhost:8888`), and optional `TAVILY_KEY`.
+When the key is set, `web_search` sends queries to Tavily first and uses
+SearXNG if Tavily fails or finds nothing. `browse` sends URLs to Tavily
+when the requested or final path ends in `.pdf`, Obscura fails to read
+the page, or the page looks like a bot challenge or has fewer than 32
+characters of trimmed Markdown. Successful extracts are cached for one day
+by URL. Start the session service
 before rolling out workers that use it. Tabs opened by the old in-process
 worker need to be reopened during this transition. The server and worker also load `.env` themselves when
 started without `make` (`internal/dotenv`); `go test` does not.
@@ -707,9 +711,12 @@ started without `make` (`internal/dotenv`); `go test` does not.
 - **Runs started before `events.append` existed** fail replay with a
   nondeterminism error (their histories have no event activities). Dev only;
   terminate them in the Temporal UI.
-- **Some sites serve bots an error page** (nature.com returned "Server
-  Error" to Obscura). It comes back as page content, not a tool error; the
-  model usually moves on to another source.
+- **Some sites serve bots an interstitial.** With `TAVILY_KEY`, `browse`
+  tries extraction for PDFs, browser errors, recognizable challenge pages,
+  and near-empty pages. If extraction fails, the browser error is reported
+  when its read was unusable. Challenge detection uses common markers in
+  titles and at the start of short bodies, so unfamiliar error pages may
+  still come back as page content.
 - **Keep one `OBSCURA_CDP_TOKEN` line in `.env`.** With two, Compose gives
   Obscura the last one, but a `make dev` started before the second line keeps
   the first in its environment (the environment beats `.env`), and every
