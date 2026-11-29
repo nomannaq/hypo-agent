@@ -1,7 +1,12 @@
 import { Head, router } from '@inertiajs/react';
 import { Telescope } from 'lucide-react';
-import { motion, useAnimationFrame, useMotionValue } from 'motion/react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+    motion,
+    type MotionValue,
+    useAnimationFrame,
+    useMotionValue,
+} from 'motion/react';
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
@@ -27,10 +32,11 @@ import {
 } from '@/components/agents/tool-approval';
 import { TodoList, type TodoItem } from '@/components/agents/todo-list';
 import { QuestionCard } from '@/components/question-card';
-import { GlowFrame } from '@/components/agents/glow-frame';
 import { MessageScroller } from '@/components/agents/message-scroller';
 import { PromptInput } from '@/components/agents/prompt-input';
 import { VoiceOrb } from '@/components/agents/voice-orb';
+import { AgentAvatar } from '@/components/agent-avatar';
+import { ComposerGlow } from '@/components/composer-glow';
 import { SPRING_LAYOUT } from '@/lib/ease';
 import { agent, agentChat, cancelRun } from '@/routes';
 
@@ -541,13 +547,6 @@ function Chat({
     // Approvals the user has answered whose decision hasn't come back in the
     // stream yet, keyed run ID + call ID.
     const [deciding, setDeciding] = useState(new Set<string>());
-    const waitingForUser = turns.some(
-        (t) =>
-            t.status === 'working' &&
-            timeline(t).some(
-                (item) => item.kind === 'request' && !item.request.decided,
-            ),
-    );
 
     const decide = async (
         runId: string,
@@ -931,84 +930,64 @@ function Chat({
 
     const started = turns.length > 0;
     const { rows, delivered } = useMemo(() => placeReports(turns), [turns]);
+    // The newest reply carries the live orb; the rest get a still one.
+    const liveRow = rows.findLast(
+        (row) => 'lead' in row || row.from === 'assistant',
+    );
 
     return (
         <>
             <Head title="Agent" />
-            <div className="flex h-full w-full flex-col px-4 pb-4">
+            <div className="relative flex h-full w-full flex-col px-4 pb-4">
                 {started ? (
                     <>
-                        <div className="mx-auto flex w-full max-w-3xl items-center gap-3 py-3">
-                            <motion.div
-                                layoutId="agent-orb"
-                                transition={SPRING_LAYOUT}
-                            >
-                                <VoiceOrb
-                                    activity={activity}
-                                    className="w-10"
-                                    aria-label="Agent activity"
-                                />
-                            </motion.div>
-                            <span className="text-sm text-muted-foreground">
-                                {waitingForUser
-                                    ? 'Waiting for you'
-                                    : loading
-                                      ? connected
-                                          ? 'Working…'
-                                          : 'Reconnecting…'
-                                      : 'Ready'}
-                            </span>
-                            {loading && (
-                                <button
-                                    type="button"
-                                    disabled={changingChat}
-                                    className="ml-auto text-sm text-muted-foreground underline-offset-4 hover:underline"
-                                    onClick={() => submit('/status', false)}
-                                >
-                                    Check status
-                                </button>
-                            )}
-                        </div>
                         <MessageScroller
                             navigation="rail"
                             busy={loading}
                             className="min-h-0 flex-1"
-                            viewportClassName="px-1 py-4"
+                            viewportClassName="px-1 pt-4 pb-44"
                             contentClassName="mx-auto min-h-full w-full max-w-3xl"
                         >
                             <MessageGroup spacing="default">
                                 {rows.map((turn) =>
                                     'lead' in turn ? (
-                                        <Message
+                                        <AssistantRow
                                             key={turn.id}
-                                            id={turn.id}
-                                            from="assistant"
-                                            tabIndex={-1}
-                                            animateIn
+                                            live={turn === liveRow}
+                                            activity={activity}
                                         >
-                                            <div className="min-w-0">
-                                                <p className="truncate text-sm text-muted-foreground">
-                                                    {turn.lead}
-                                                </p>
-                                                {turn.failed ? (
-                                                    <p
-                                                        role="alert"
-                                                        className="text-sm text-destructive"
-                                                    >
-                                                        {turn.text}
+                                            <Message
+                                                id={turn.id}
+                                                from="assistant"
+                                                tabIndex={-1}
+                                                animateIn
+                                            >
+                                                <div className="min-w-0">
+                                                    <p className="truncate text-sm text-muted-foreground">
+                                                        {turn.lead}
                                                     </p>
-                                                ) : (
-                                                    <>
-                                                        <AssistantMarkdown
-                                                            text={turn.text}
-                                                        />
-                                                        <RunSources
-                                                            turn={turn.journal}
-                                                        />
-                                                    </>
-                                                )}
-                                            </div>
-                                        </Message>
+                                                    {turn.failed ? (
+                                                        <p
+                                                            role="alert"
+                                                            className="text-sm text-destructive"
+                                                        >
+                                                            {turn.text}
+                                                        </p>
+                                                    ) : (
+                                                        <>
+                                                            <AssistantMarkdown
+                                                                text={turn.text}
+                                                            />
+                                                            <RunSources
+                                                                turn={
+                                                                    turn.journal
+                                                                }
+                                                            />
+                                                        </>
+                                                    )}
+                                                </div>
+                                            </Message>
+                                        </AssistantRow>
                                     ) : turn.from === 'user' ? (
                                         <Message
                                             key={turn.id}
@@ -1022,10 +1001,11 @@ function Chat({
                                             </MessageBubble>
                                         </Message>
                                     ) : (
-                                        <div
+                                        <AssistantRow
                                             key={turn.id}
                                             id={turn.runId}
-                                            className="flex min-w-0 flex-col items-start gap-2"
+                                            live={turn === liveRow}
+                                            activity={activity}
                                         >
                                             {timeline(
                                                 turn,
@@ -1162,7 +1142,7 @@ function Chat({
                                                         Run again
                                                     </button>
                                                 )}
-                                        </div>
+                                        </AssistantRow>
                                     ),
                                 )}
                             </MessageGroup>
@@ -1191,12 +1171,24 @@ function Chat({
                         </div>
                     </div>
                 )}
-                <GlowFrame
+                <ComposerGlow
                     active={loading}
-                    className="mx-auto mt-2 w-full max-w-3xl"
+                    className={
+                        started
+                            ? 'absolute inset-x-4 bottom-4 mx-auto max-w-3xl'
+                            : 'mx-auto mt-2 w-full max-w-3xl'
+                    }
                 >
+                    {started && !connected && (
+                        <p
+                            role="status"
+                            className="mb-1.5 px-2 text-xs text-muted-foreground"
+                        >
+                            Reconnecting…
+                        </p>
+                    )}
                     <PromptInput
-                        className="[&_button:focus-visible]:outline-2 [&_button:focus-visible]:outline-ring"
+                        className="bg-background/60 shadow-lg backdrop-blur-xl [&_button:focus-visible]:outline-2 [&_button:focus-visible]:outline-ring"
                         disabled={changingChat}
                         value={promptValue}
                         onValueChange={setPromptValue}
@@ -1256,7 +1248,7 @@ function Chat({
                                 : 'Describe a hypothesis to research…'
                         }
                     />
-                </GlowFrame>
+                </ComposerGlow>
             </div>
         </>
     );
@@ -1265,3 +1257,24 @@ function Chat({
 Agent.layout = {
     breadcrumbs: [{ title: 'Agent', href: agent() }],
 };
+
+function AssistantRow({
+    live,
+    activity,
+    id,
+    children,
+}: {
+    live: boolean;
+    activity: MotionValue<number>;
+    id?: string;
+    children: ReactNode;
+}) {
+    return (
+        <div id={id} className="flex w-full min-w-0 gap-3">
+            <AgentAvatar live={live} activity={activity} />
+            <div className="flex min-w-0 flex-1 flex-col items-start gap-2">
+                {children}
+            </div>
+        </div>
+    );
+}
