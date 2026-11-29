@@ -36,14 +36,17 @@ type runLifecycle struct {
 }
 
 type runFrame struct {
-	Type           string          `json:"type"`
-	RunID          string          `json:"run_id,omitempty"`
-	RequestID      string          `json:"request_id,omitempty"`
-	ConversationID string          `json:"conversation_id,omitempty"`
-	Seq            int             `json:"seq"`
-	Event          *publicRunEvent `json:"event,omitempty"`
-	Lifecycle      *runLifecycle   `json:"lifecycle,omitempty"`
-	Error          string          `json:"error,omitempty"`
+	Type               string          `json:"type"`
+	RunID              string          `json:"run_id,omitempty"`
+	RequestID          string          `json:"request_id,omitempty"`
+	ConversationID     string          `json:"conversation_id,omitempty"`
+	Seq                int             `json:"seq"`
+	Event              *publicRunEvent `json:"event,omitempty"`
+	Lifecycle          *runLifecycle   `json:"lifecycle,omitempty"`
+	Error              string          `json:"error,omitempty"`
+	CreatedAt          string          `json:"created_at,omitempty"`
+	FinishedAt         string          `json:"finished_at,omitempty"`
+	BackgroundResearch bool            `json:"background_research,omitempty"`
 }
 
 func (s *server) chatSocket(w http.ResponseWriter, r *http.Request) {
@@ -102,6 +105,8 @@ func (s *server) serveChat(conn *websocket.Conn, parent context.Context, owner i
 			frame := runFrame{Type: "accepted", RequestID: cmd.RequestID, RunID: receipt.ID, ConversationID: receipt.ConversationID}
 			if err != nil {
 				frame.Type, frame.Error = "rejected", chatAdmissionError(err)
+			} else {
+				frame.CreatedAt = runTimestamp(receipt.CreatedAt)
 			}
 			if send(frame) != nil {
 				return

@@ -52,8 +52,9 @@ type Request struct {
 }
 
 type Receipt struct {
-	ID             string `json:"id"`
-	ConversationID string `json:"conversation_id,omitempty"`
+	ID             string    `json:"id"`
+	ConversationID string    `json:"conversation_id,omitempty"`
+	CreatedAt      time.Time `json:"-"`
 }
 
 // Admit records the request before any call to Temporal. The owner row
@@ -81,8 +82,8 @@ func admitRun(ctx context.Context, tx pgx.Tx, req Request) (Receipt, error) {
 		var existing Receipt
 		var prompt string
 		var raw []byte
-		err := tx.QueryRow(ctx, `SELECT id, COALESCE(conversation_id, ''), prompt, workflow_input FROM agent_runs
-			WHERE user_id = $1 AND request_id = $2`, owner, req.RequestID).Scan(&existing.ID, &existing.ConversationID, &prompt, &raw)
+		err := tx.QueryRow(ctx, `SELECT id, COALESCE(conversation_id, ''), prompt, workflow_input, created_at FROM agent_runs
+			WHERE user_id = $1 AND request_id = $2`, owner, req.RequestID).Scan(&existing.ID, &existing.ConversationID, &prompt, &raw, &existing.CreatedAt)
 		switch {
 		case err == nil:
 			var accepted executor.Input
@@ -156,9 +157,10 @@ func admitRun(ctx context.Context, tx pgx.Tx, req Request) (Receipt, error) {
 	if err != nil {
 		return Receipt{}, err
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO agent_runs (id, user_id, conversation_id, request_id, status, prompt, workflow_input, background_research)
-		VALUES ($1, $2, NULLIF($3, ''), NULLIF($4, ''), $5, $6, $7, $8)`,
-		req.ID, owner, chat, req.RequestID, status.String(), req.Input.Prompt, input, executor.IsDeepResearchWorkflow(req.Input.Workflow) || executor.IsScheduledWorkflow(req.Input.Workflow))
+	receipt := Receipt{ID: req.ID, ConversationID: chat}
+	err = tx.QueryRow(ctx, `INSERT INTO agent_runs (id, user_id, conversation_id, request_id, status, prompt, workflow_input, background_research)
+		VALUES ($1, $2, NULLIF($3, ''), NULLIF($4, ''), $5, $6, $7, $8) RETURNING created_at`,
+		req.ID, owner, chat, req.RequestID, status.String(), req.Input.Prompt, input, executor.IsDeepResearchWorkflow(req.Input.Workflow) || executor.IsScheduledWorkflow(req.Input.Workflow)).Scan(&receipt.CreatedAt)
 	if err != nil {
 		return Receipt{}, err
 	}
@@ -170,7 +172,7 @@ func admitRun(ctx context.Context, tx pgx.Tx, req Request) (Receipt, error) {
 		}
 	}
 
-	return Receipt{ID: req.ID, ConversationID: chat}, nil
+	return receipt, nil
 }
 
 func (s Scheduler) Dispatch(ctx context.Context) {

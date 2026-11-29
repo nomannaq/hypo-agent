@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	inertia "github.com/romsar/gonertia/v2"
@@ -25,6 +26,16 @@ type chatRun struct {
 	Scheduled          bool            `json:"scheduled,omitempty"`
 	DeepResearch       bool            `json:"deep_research,omitempty"`
 	BackgroundResearch bool            `json:"background_research,omitempty"`
+	CreatedAt          string          `json:"created_at,omitempty"`
+	FinishedAt         string          `json:"finished_at,omitempty"`
+}
+
+func runTimestamp(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	// Fixed-width UTC timestamps sort chronologically at Postgres precision.
+	return t.UTC().Format("2006-01-02T15:04:05.000000Z")
 }
 
 func (s *server) agentPage(w http.ResponseWriter, r *http.Request) {
@@ -69,7 +80,10 @@ func (s *server) agentPage(w http.ResponseWriter, r *http.Request) {
 				WHERE e.run_id = r.id AND e.event->>'kind' <> 'user_message'
 			), '[]'::jsonb) ELSE '[]'::jsonb END, EXISTS (SELECT 1 FROM schedules WHERE run_id = r.id)
 			OR EXISTS (SELECT 1 FROM schedule_occurrences WHERE run_id = r.id), r.background_research,
-			COALESCE(convert_from(r.workflow_input, 'UTF8')::jsonb->>'workflow', '')
+			COALESCE(convert_from(r.workflow_input, 'UTF8')::jsonb->>'workflow', ''), r.created_at,
+			CASE WHEN r.status IN ('succeeded', 'failed') THEN (
+				SELECT created_at FROM run_events WHERE run_id = r.id ORDER BY seq DESC LIMIT 1
+			) END
 			FROM agent_runs r
 			WHERE r.conversation_id = $1 AND r.user_id = $2 ORDER BY r.ordinal`, id, owner)
 		if err != nil {
@@ -79,8 +93,14 @@ func (s *server) agentPage(w http.ResponseWriter, r *http.Request) {
 		runs, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (chatRun, error) {
 			var run chatRun
 			var raw, workflow string
-			if err := row.Scan(&run.ID, &run.Prompt, &raw, &run.Failure, &run.Events, &run.Scheduled, &run.BackgroundResearch, &workflow); err != nil {
+			var created time.Time
+			var finished *time.Time
+			if err := row.Scan(&run.ID, &run.Prompt, &raw, &run.Failure, &run.Events, &run.Scheduled, &run.BackgroundResearch, &workflow, &created, &finished); err != nil {
 				return run, err
+			}
+			run.CreatedAt = runTimestamp(created)
+			if finished != nil {
+				run.FinishedAt = runTimestamp(*finished)
 			}
 			run.DeepResearch = executor.IsDeepResearchWorkflow(workflow)
 			return run, run.Status.UnmarshalText([]byte(raw))

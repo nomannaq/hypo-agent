@@ -1,7 +1,7 @@
 import { Head, router } from '@inertiajs/react';
 import { Telescope } from 'lucide-react';
 import { motion, useAnimationFrame, useMotionValue } from 'motion/react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
@@ -139,6 +139,8 @@ type Turn = {
     runId?: string;
     deepResearch?: boolean;
     backgroundResearch?: boolean;
+    createdAt?: string;
+    finishedAt?: string;
     lifecycle?: RunLifecycle;
     cancelling?: boolean;
     retryPrompt?: string;
@@ -181,6 +183,8 @@ type StoredRun = {
     scheduled?: boolean;
     deep_research?: boolean;
     background_research?: boolean;
+    created_at?: string;
+    finished_at?: string;
 };
 
 type AgentProps = {
@@ -204,6 +208,8 @@ const restoreRuns = (runs: StoredRun[]): Turn[] =>
             runId: run.id,
             deepResearch: run.deep_research,
             backgroundResearch: run.background_research,
+            createdAt: run.created_at,
+            finishedAt: run.finished_at,
             retryPrompt: run.scheduled ? undefined : run.prompt,
             status:
                 run.status === 'succeeded'
@@ -215,6 +221,80 @@ const restoreRuns = (runs: StoredRun[]): Turn[] =>
                         : 'working',
         },
     ]);
+
+const isBackground = (turn: Turn) =>
+    turn.deepResearch ||
+    turn.lifecycle?.background_research ||
+    turn.backgroundResearch;
+
+type DeliveredReport = {
+    id: string;
+    lead: string;
+    text: string;
+    failed: boolean;
+};
+
+const reportID = (turn: Turn) => `report-${turn.runId}`;
+
+function placeReports(turns: Turn[]) {
+    const reportsAfter = new Map<number, DeliveredReport[]>();
+    const delivered = new Set<number>();
+    const finished = turns
+        .filter((t) => t.runId && t.finishedAt && isBackground(t))
+        .sort((a, b) =>
+            a.finishedAt! < b.finishedAt!
+                ? -1
+                : a.finishedAt! > b.finishedAt!
+                  ? 1
+                  : 0,
+        );
+    for (const turn of finished) {
+        const after = turns.findLast(
+            (t) =>
+                t.from === 'assistant' &&
+                t.createdAt &&
+                t.createdAt < turn.finishedAt!,
+        );
+        if (!after || after.id <= turn.id) continue;
+
+        const final = turn.events?.at(-1);
+        const failed = final?.kind === 'failed' || turn.status === 'error';
+        const text = failed
+            ? final?.err || turn.text
+            : final?.kind === 'model_reply' && !final.tool_calls?.length
+              ? final.assistant_message || final.text
+              : undefined;
+        if (!text) continue;
+
+        const prompt = (
+            turn.retryPrompt ??
+            turns.find((t) => t.id === turn.id - 1)?.text ??
+            ''
+        )
+            .replace(/\s+/g, ' ')
+            .trim();
+        const excerpt =
+            prompt.length > 64 ? `${prompt.slice(0, 64).trimEnd()}…` : prompt;
+        const label = failed ? 'Research failed' : 'Research finished';
+        const report = {
+            id: reportID(turn),
+            lead: excerpt ? `${label} · ${excerpt}` : label,
+            text,
+            failed,
+        };
+        const group = reportsAfter.get(after.id);
+        if (group) group.push(report);
+        else reportsAfter.set(after.id, [report]);
+        delivered.add(turn.id);
+    }
+    return {
+        rows: turns.flatMap((turn): (Turn | DeliveredReport)[] => [
+            turn,
+            ...(reportsAfter.get(turn.id) ?? []),
+        ]),
+        delivered,
+    };
+}
 
 const assistantMessages = (turn: Turn) => {
     const messages = (turn.events ?? []).flatMap((e) =>
@@ -271,12 +351,20 @@ type ChatFrame =
           request_id: string;
           run_id: string;
           conversation_id: string;
+          created_at?: string;
       }
     | { type: 'rejected'; request_id: string; error: string }
     | { type: 'lifecycle'; run_id: string; lifecycle: RunLifecycle }
-    | { type: 'event'; run_id: string; seq: number; event: AgentEvent }
+    | {
+          type: 'event';
+          run_id: string;
+          seq: number;
+          event: AgentEvent;
+          finished_at?: string;
+          background_research?: boolean;
+      }
     | { type: 'end'; run_id: string }
-    | { type: 'error'; run_id: string; error?: string }
+    | { type: 'error'; run_id: string; error?: string; finished_at?: string }
     | { type: 'ping' | 'pong' };
 
 type QueuedPrompt = {
@@ -303,14 +391,18 @@ type TimelineItem =
     | { kind: 'plan'; seq: number; items: TodoItem[] }
     | { kind: 'screenshot'; seq: number; id: string };
 
-const timeline = (turn: Turn): TimelineItem[] => {
+const timeline = (turn: Turn, omitFinal = false): TimelineItem[] => {
     const items: TimelineItem[] = [];
     const calls = new Map<string, ToolCall>();
     const requests = new Map<string, UserRequest>();
+    const events = turn.events ?? [];
+    const final = events.at(-1);
+    const omit =
+        omitFinal && final?.kind === 'model_reply' && !final.tool_calls?.length;
     let latestPlan: number | undefined;
-    (turn.events ?? []).forEach((event, index) => {
+    events.forEach((event, index) => {
         const seq = event.seq ?? index;
-        if (event.assistant_message) {
+        if (event.assistant_message && !(omit && index === events.length - 1)) {
             items.push({ kind: 'message', seq, text: event.assistant_message });
         }
         if (event.kind === 'model_reply') {
@@ -353,7 +445,7 @@ const timeline = (turn: Turn): TimelineItem[] => {
             items.push({ kind: 'plan', seq, items: todos });
         }
     });
-    if (!items.some((item) => item.kind === 'message')) {
+    if (!omit && !items.some((item) => item.kind === 'message')) {
         // Old tab-local chats may only have saved message strings.
         assistantMessages(turn).forEach((text, index) =>
             items.push({ kind: 'message', seq: index, text }),
@@ -492,9 +584,7 @@ function runStatusLabel(turn: Turn, connected: boolean, items: ToolStep[]) {
     if (turn.status !== 'queued' && turn.status !== 'working') return;
     if (isStopping(turn)) return 'Stopping…';
     if (turn.status === 'queued') {
-        const background =
-            turn.lifecycle?.background_research ??
-            (turn.backgroundResearch || turn.deepResearch);
+        const background = isBackground(turn);
         if (!turn.runId)
             return connected ? 'Sending…' : 'Waiting for connection…';
         if (turn.lifecycle?.status === 'starting') return 'Starting…';
@@ -604,13 +694,7 @@ function Chat({
     // Stop ends the chat reply first; background research survives it and
     // is stopped by a later press once nothing else is running.
     const stoppable = activeRuns.filter((t) => t.runId && !isStopping(t));
-    const foreground = stoppable.filter(
-        (t) =>
-            !(
-                t.lifecycle?.background_research ??
-                (t.backgroundResearch || t.deepResearch)
-            ),
-    );
+    const foreground = stoppable.filter((t) => !isBackground(t));
     const stoppableRuns = foreground.length ? foreground : stoppable;
     const [promptValue, setPromptValue] = useState('');
     const socket = useRef<WebSocket | null>(null);
@@ -772,6 +856,7 @@ function Chat({
                         update(task.replyId, (t) => ({
                             ...t,
                             runId: frame.run_id,
+                            createdAt: frame.created_at,
                         }));
                         watches.current.set(frame.run_id, {
                             replyId: task.replyId,
@@ -830,6 +915,9 @@ function Chat({
                         status: 'working',
                         startedAt,
                         events: [...(t.events ?? []), e],
+                        finishedAt: frame.finished_at,
+                        backgroundResearch:
+                            frame.background_research || t.backgroundResearch,
                         text:
                             e.kind === 'failed'
                                 ? `The run stopped: ${e.err}`
@@ -855,6 +943,10 @@ function Chat({
                                 : t.text,
                         seconds,
                         cancelling: false,
+                        finishedAt:
+                            frame.type === 'error'
+                                ? frame.finished_at
+                                : t.finishedAt,
                     }));
                 }
             };
@@ -989,6 +1081,7 @@ function Chat({
     };
 
     const started = turns.length > 0;
+    const { rows, delivered } = useMemo(() => placeReports(turns), [turns]);
 
     return (
         <>
@@ -1035,8 +1128,34 @@ function Chat({
                             contentClassName="mx-auto min-h-full w-full max-w-3xl"
                         >
                             <MessageGroup spacing="default">
-                                {turns.map((turn) =>
-                                    turn.from === 'user' ? (
+                                {rows.map((turn) =>
+                                    'lead' in turn ? (
+                                        <Message
+                                            key={turn.id}
+                                            id={turn.id}
+                                            from="assistant"
+                                            tabIndex={-1}
+                                            animateIn
+                                        >
+                                            <div className="min-w-0">
+                                                <p className="truncate text-sm text-muted-foreground">
+                                                    {turn.lead}
+                                                </p>
+                                                {turn.failed ? (
+                                                    <p
+                                                        role="alert"
+                                                        className="text-sm text-destructive"
+                                                    >
+                                                        {turn.text}
+                                                    </p>
+                                                ) : (
+                                                    <AssistantMarkdown
+                                                        text={turn.text}
+                                                    />
+                                                )}
+                                            </div>
+                                        </Message>
+                                    ) : turn.from === 'user' ? (
                                         <Message
                                             key={turn.id}
                                             from="user"
@@ -1054,7 +1173,10 @@ function Chat({
                                             id={turn.runId}
                                             className="flex min-w-0 flex-col items-start gap-2"
                                         >
-                                            {timeline(turn).map((item) => (
+                                            {timeline(
+                                                turn,
+                                                delivered.has(turn.id),
+                                            ).map((item) => (
                                                 <Message
                                                     key={`${item.kind}/${item.seq}`}
                                                     from="assistant"
@@ -1130,13 +1252,22 @@ function Chat({
                                                     connected={connected}
                                                 />
                                             ) : null}
-                                            {turn.status === 'error' && (
-                                                <p
-                                                    role="alert"
-                                                    className="text-sm text-destructive"
+                                            {delivered.has(turn.id) ? (
+                                                <a
+                                                    href={`#${reportID(turn)}`}
+                                                    className="text-sm text-muted-foreground underline"
                                                 >
-                                                    {turn.text}
-                                                </p>
+                                                    Report posted below
+                                                </a>
+                                            ) : (
+                                                turn.status === 'error' && (
+                                                    <p
+                                                        role="alert"
+                                                        className="text-sm text-destructive"
+                                                    >
+                                                        {turn.text}
+                                                    </p>
+                                                )
                                             )}
                                             {turn.status === 'error' &&
                                                 turn.retryPrompt && (
