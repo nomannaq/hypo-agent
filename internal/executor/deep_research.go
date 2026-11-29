@@ -108,7 +108,8 @@ var errDeepBlank = errors.New("writing stage produced no visible text")
 
 func (r *Runner) deepResearch(c kernel.Ctx, history []agent.Message, catalog *skills.Catalog, apply func(agent.Event) error, recoverBlank, ordered bool, opener string) error {
 	question := history[len(history)-1].Text
-	const reportFormat = "Start with a one-paragraph bottom line. Answer in the first sentence without a preamble. Use short sections with ## or ### headings and 2–4 sentence paragraphs. Use tables for multi-attribute comparisons, numbered lists only for sequences or rankings, bullets with bold lead-ins for parallel points, and prose for narrative or advice. Fence only code or commands and tag the language. Bold key terms or decisive numbers sparingly. Skip emoji. Link claims inline with short descriptive labels. Skip link dumps. An optional short Sources section must be a Markdown list with one source per line. End with a short section on uncertainty and evidence gaps."
+	const reportFormat = "Start with a one-paragraph bottom line. " + ReplyFormat +
+		" Link sources beside the claims they support. If a Sources section helps, list one source per line. Explain material uncertainty and evidence gaps."
 	var plan []lane
 	var scoped, evidence, depth, draft, review, final string
 	modelStep := func(name, instructions, compact string, result *string) (string, agent.Usage, error) {

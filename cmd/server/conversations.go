@@ -1,10 +1,14 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	inertia "github.com/romsar/gonertia/v2"
@@ -92,16 +96,85 @@ func runTimestamp(t time.Time) string {
 	return t.UTC().Format("2006-01-02T15:04:05.000000Z")
 }
 
-func (s *server) agentPage(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	owner := currentUser(r).ID
+func (s *server) conversationLinks(ctx context.Context, owner int64) ([]conversationLink, error) {
 	rows, err := s.db.Query(ctx, `SELECT id, title FROM conversations WHERE user_id = $1
 		ORDER BY created_at DESC, id`, owner)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[conversationLink])
+}
+
+func (s *server) renameConversation(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Title string `json:"title"`
+	}
+	if !s.decode(w, r, &body) {
+		return
+	}
+	title := strings.TrimSpace(body.Title)
+	if title == "" || utf8.RuneCountInString(title) > 80 || strings.ContainsAny(title, "\x00\r\n") {
+		http.Error(w, "Enter a single-line chat name between 1 and 80 characters.", http.StatusBadRequest)
+		return
+	}
+	result, err := s.db.Exec(r.Context(), "UPDATE conversations SET title = $1 WHERE id = $2 AND user_id = $3", title, r.PathValue("id"), currentUser(r).ID)
+	switch {
+	case err != nil:
+		s.fail(w, err)
+	case result.RowsAffected() == 0:
+		http.NotFound(w, r)
+	default:
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+func (s *server) deleteConversation(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	owner, id := currentUser(r).ID, r.PathValue("id")
+	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	chats, err := pgx.CollectRows(rows, pgx.RowToStructByPos[conversationLink])
+	defer tx.Rollback(ctx)
+
+	// Admission and recurring schedules use this same owner lock.
+	if _, err := tx.Exec(ctx, "SELECT id FROM users WHERE id = $1 FOR UPDATE", owner); err != nil {
+		s.fail(w, err)
+		return
+	}
+	var busy bool
+	err = tx.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM agent_runs WHERE conversation_id = c.id AND user_id = c.user_id
+		AND status IN ('queued', 'starting', 'running')
+	) FROM conversations c WHERE c.id = $1 AND c.user_id = $2`, id, owner).Scan(&busy)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		http.NotFound(w, r)
+		return
+	case err != nil:
+		s.fail(w, err)
+		return
+	case busy:
+		http.Error(w, "Stop any queued or running work in this chat, then try again.", http.StatusConflict)
+		return
+	}
+
+	if _, err := tx.Exec(ctx, "DELETE FROM conversations WHERE id = $1 AND user_id = $2", id, owner); err != nil {
+		s.fail(w, err)
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		s.fail(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *server) agentPage(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	owner := currentUser(r).ID
+	chats, err := s.conversationLinks(ctx, owner)
 	if err != nil {
 		s.fail(w, err)
 		return

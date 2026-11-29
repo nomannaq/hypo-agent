@@ -69,7 +69,10 @@ func (s *server) enrichmentInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	_ = json.NewEncoder(w).Encode(map[string]bool{"retryable": stored.table.Retryable() && !stored.retried})
+	_ = json.NewEncoder(w).Encode(struct {
+		executor.EnrichmentResult
+		Retryable bool `json:"retryable"`
+	}{stored.table, stored.table.Retryable() && !stored.retried})
 }
 
 func (s *server) enrichmentCSV(w http.ResponseWriter, r *http.Request) {
