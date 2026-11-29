@@ -206,7 +206,7 @@ func TestOrchestratorSeesSupervisorProgress(t *testing.T) {
 	if !strings.Contains(system, progress) {
 		t.Fatalf("system prompt lacks the progress view:\n%s", system)
 	}
-	if !strings.Contains(system, "only when the supervisor progress view confirms") {
+	if !strings.Contains(system, "A run listed under Recently finished or whose report is in the conversation is finished.") {
 		t.Fatalf("system prompt lacks the rule for reporting progress:\n%s", system)
 	}
 }

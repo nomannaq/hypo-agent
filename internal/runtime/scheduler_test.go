@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -303,6 +305,87 @@ func TestTurnsInAChatRunConcurrently(t *testing.T) {
 		t.Fatal(err)
 	}
 	claim("e")
+}
+
+func TestClaimSeesBackgroundReportInConversationOrder(t *testing.T) {
+	ctx := t.Context()
+	pool := runtimeTestDB(t, "20261122015800_concurrent_chat_turns.sql")
+	if _, err := pool.Exec(ctx, "INSERT INTO users (id,name,email,password_hash) VALUES (1,'One','research@test','-')"); err != nil {
+		t.Fatal(err)
+	}
+	s := Scheduler{DB: pool}
+	start := func(id, prompt, workflow string) executor.Input {
+		t.Helper()
+		req := Request{ID: id, Owner: 1, ConversationID: "chat", Input: executor.Input{Prompt: prompt, Workflow: workflow}}
+		if id == "research" {
+			req.ConversationID, req.NewConversationID = "", "chat"
+		}
+		if _, err := s.Admit(ctx, req); err != nil {
+			t.Fatal(err)
+		}
+		claimed, raw, err := s.claim(ctx)
+		if err != nil || claimed != id {
+			t.Fatalf("claim = %q, %v; want %q", claimed, err, id)
+		}
+		if err := s.advance(ctx, id, Starting, WorkflowStarted, ""); err != nil {
+			t.Fatal(err)
+		}
+		var input executor.Input
+		if err := json.Unmarshal(raw, &input); err != nil {
+			t.Fatal(err)
+		}
+		return input
+	}
+	appendEvent := func(id string, seq int, event agent.Event) {
+		t.Helper()
+		if err := s.AppendEvent(ctx, id, seq, event); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	const research = "Collect evidence"
+	const opener = "I’ll investigate."
+	const question = "Is the research going on?"
+	const answer = "It’s still running."
+	const report = "Here are the findings."
+	start("research", research, executor.DeepResearchWorkflowName)
+	appendEvent("research", 0, agent.Event{Kind: agent.UserMessage, Text: research})
+	appendEvent("research", 1, agent.Event{Kind: agent.ModelReply, Text: opener, ToolCalls: []agent.ToolCall{{ID: "plan", Name: "deep_research_plan"}}})
+
+	start("old-failure", "Old investigation", executor.DeepResearchWorkflowName)
+	appendEvent("old-failure", 0, agent.Event{Kind: agent.Failed, Err: "No sources."})
+	foreground := start("foreground", question, executor.ResponsiveWorkflowName)
+	if !strings.Contains(foreground.Progress, "Recently finished\n- \"Old investigation\"") ||
+		!strings.HasSuffix(foreground.Progress, ": failed: No sources.") {
+		t.Errorf("first foreground turn lacks earlier background failure:\n%s", foreground.Progress)
+	}
+	appendEvent("foreground", 0, agent.Event{Kind: agent.UserMessage, Text: question})
+	appendEvent("foreground", 1, agent.Event{Kind: agent.ModelReply, Text: answer})
+
+	appendEvent("research", 2, agent.Event{Kind: agent.ToolResult, CallID: "plan", Text: "Plan ready."})
+	appendEvent("research", 3, agent.Event{Kind: agent.ModelReply, Text: report})
+	var postedAt time.Time
+	if err := pool.QueryRow(ctx, "SELECT created_at FROM run_events WHERE run_id = 'research' AND seq = 3").Scan(&postedAt); err != nil {
+		t.Fatal(err)
+	}
+	start("running", "Read more sources", executor.DeepResearchWorkflowName)
+	follow := start("follow", "What about now?", executor.ResponsiveWorkflowName)
+
+	wantHistory := []agent.Message{
+		{Role: agent.RoleUser, Text: research},
+		{Role: agent.RoleAssistant, Text: opener},
+		{Role: agent.RoleUser, Text: question},
+		{Role: agent.RoleAssistant, Text: answer},
+		{Role: agent.RoleAssistant, Text: report},
+	}
+	if !reflect.DeepEqual(follow.History, wantHistory) {
+		t.Errorf("history = %+v; want %+v", follow.History, wantHistory)
+	}
+	running, finished, _ := strings.Cut(follow.Progress, "\nRecently finished\n")
+	wantFinished := `- "Collect evidence" at ` + postedAt.UTC().Format(time.RFC3339) + ": report posted in this conversation"
+	if finished != wantFinished || !strings.Contains(running, `"Read more sources": running`) {
+		t.Errorf("progress = %q; want running sources and recently finished line %q", follow.Progress, wantFinished)
+	}
 }
 
 func TestCancellationPersistsAndReleasesSlots(t *testing.T) {

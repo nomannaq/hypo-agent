@@ -357,14 +357,22 @@ func chatHistory(ctx context.Context, tx pgx.Tx, chat string, before int64, incl
 	// Read completed and in-flight turns in one snapshot so a turn finishing
 	// during dispatch appears in exactly one category. Turns in a chat run
 	// concurrently, so a new turn sees earlier unfinished prompts as pending.
-	rows, err := tx.Query(ctx, `(SELECT r.prompt, r.status, r.ordinal,
-		ARRAY(SELECT body FROM run_assistant_messages(r.id) ORDER BY seq DESC) AS messages FROM agent_runs r
-		WHERE r.conversation_id = $1 AND r.ordinal < $2 AND r.status = $3
-		ORDER BY r.ordinal DESC LIMIT 49)
+	rows, err := tx.Query(ctx, `WITH completed AS (
+		SELECT id, prompt, ordinal, created_at FROM agent_runs
+		WHERE conversation_id = $1 AND ordinal < $2 AND status = $3
+		ORDER BY ordinal DESC LIMIT 49
+	), entries AS (
+		SELECT prompt AS body, $3::text AS status, ordinal, created_at, -1 AS seq FROM completed
 		UNION ALL
-		(SELECT left(prompt, 1000), status, ordinal, ARRAY[]::text[] FROM agent_runs
-		WHERE $4 AND conversation_id = $1 AND ordinal < $2 AND status IN ($5, $6, $7))
-		ORDER BY ordinal DESC`, chat, before, Succeeded.String(), includeActive, Starting.String(), Running.String(), Queued.String())
+		SELECT m.body, $3, r.ordinal, e.created_at, m.seq
+		FROM completed r CROSS JOIN LATERAL run_assistant_messages(r.id) m
+		JOIN run_events e ON e.run_id = r.id AND e.seq = m.seq
+		UNION ALL
+		SELECT left(prompt, 1000), status, ordinal, NULL, -1 FROM agent_runs
+		WHERE $4 AND conversation_id = $1 AND ordinal < $2 AND status IN ($5, $6, $7)
+	)
+	SELECT body, status, seq FROM entries
+	ORDER BY created_at DESC NULLS LAST, ordinal DESC, seq DESC`, chat, before, Succeeded.String(), includeActive, Starting.String(), Running.String(), Queued.String())
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -373,32 +381,28 @@ func chatHistory(ctx context.Context, tx pgx.Tx, chat string, before int64, incl
 	var active, queued []string
 	var size int
 	for rows.Next() {
-		var prompt string
-		var status string
-		var ordinal int64
-		var messages []string
-		if err := rows.Scan(&prompt, &status, &ordinal, &messages); err != nil {
+		var body, status string
+		var seq int
+		if err := rows.Scan(&body, &status, &seq); err != nil {
 			return nil, nil, nil, err
 		}
 		if status == Queued.String() {
-			queued = append(queued, prompt)
+			queued = append(queued, body)
 			continue
 		}
 		if status != Succeeded.String() {
-			active = append(active, prompt)
+			active = append(active, body)
 			continue
 		}
-		size += len(prompt)
-		for _, message := range messages {
-			size += len(message)
-		}
+		size += len(body)
 		if size > 128<<10 {
 			continue
 		}
-		for _, message := range messages {
-			history = append(history, agent.Message{Role: agent.RoleAssistant, Text: message})
+		role := agent.RoleAssistant
+		if seq == -1 {
+			role = agent.RoleUser
 		}
-		history = append(history, agent.Message{Role: agent.RoleUser, Text: prompt})
+		history = append(history, agent.Message{Role: role, Text: body})
 	}
 	slices.Reverse(history)
 	slices.Reverse(active)
@@ -406,33 +410,69 @@ func chatHistory(ctx context.Context, tx pgx.Tx, chat string, before int64, incl
 	return history, active, queued, rows.Err()
 }
 
-// chatProgress describes the conversation's unfinished earlier runs for the
-// orchestrator: stage, elapsed time, tool use, pages read and the last public
-// message. Deep research children don't journal events, so their runs report
-// stages only.
+// chatProgress gives the orchestrator the unfinished earlier runs and recent
+// background outcomes. Deep research children don't journal events, so their
+// parent reports stages only.
 func chatProgress(ctx context.Context, tx pgx.Tx, chat string, before int64) (string, error) {
-	rows, err := tx.Query(ctx, `SELECT left(r.prompt, 300), r.status, r.background_research,
+	rows, err := tx.Query(ctx, `WITH finished AS (
+		SELECT r.prompt, r.ordinal, last_event.created_at AS finished_at,
+			CASE WHEN r.status = $6 THEN 'failed: ' || COALESCE(r.failure, 'The research ended without a report.')
+				ELSE 'report posted in this conversation' END AS outcome
+		FROM agent_runs r CROSS JOIN LATERAL (
+			SELECT created_at FROM run_events WHERE run_id = r.id ORDER BY seq DESC LIMIT 1
+		) last_event
+		WHERE r.conversation_id = $1 AND r.ordinal < $2 AND r.background_research
+		AND (r.status = $6 OR (r.status = $7 AND EXISTS (SELECT 1 FROM run_assistant_messages(r.id))))
+		AND last_event.created_at > COALESCE((
+			SELECT created_at FROM agent_runs
+			WHERE conversation_id = $1 AND ordinal < $2 AND NOT background_research
+			ORDER BY ordinal DESC LIMIT 1
+		), '-infinity'::timestamptz)
+		ORDER BY finished_at DESC, r.ordinal LIMIT 5
+	)
+	SELECT left(r.prompt, 300), r.status, r.background_research,
 		extract(epoch FROM clock_timestamp() - r.created_at)::int,
 		ARRAY(SELECT c->>'name' FROM run_events e, jsonb_array_elements(e.event->'tool_calls') c
 			WHERE e.run_id = r.id AND e.event->>'kind' = 'model_reply' ORDER BY e.seq),
 		ARRAY(SELECT DISTINCT ON (u) u FROM (SELECT c->'args'->>'url' AS u, e.seq FROM run_events e, jsonb_array_elements(e.event->'tool_calls') c
 			WHERE e.run_id = r.id AND e.event->>'kind' = 'model_reply' AND c->>'name' IN ('browse', 'browser_open')
 			AND jsonb_typeof(c->'args') = 'object') pages WHERE u IS NOT NULL ORDER BY u, seq DESC),
-		COALESCE((SELECT left(body, 400) FROM run_assistant_messages(r.id) ORDER BY seq DESC LIMIT 1), '')
+		COALESCE((SELECT left(body, 400) FROM run_assistant_messages(r.id) ORDER BY seq DESC LIMIT 1), ''),
+		NULL AS finished_at, '' AS outcome, r.ordinal
 		FROM agent_runs r WHERE r.conversation_id = $1 AND r.ordinal < $2 AND r.status IN ($3, $4, $5)
-		ORDER BY r.ordinal`, chat, before, Queued.String(), Starting.String(), Running.String())
+	UNION ALL
+	SELECT left(prompt, 300), '', true, 0, ARRAY[]::text[], ARRAY[]::text[], '', finished_at, outcome, ordinal
+	FROM finished
+	ORDER BY finished_at DESC NULLS FIRST, ordinal`, chat, before, Queued.String(), Starting.String(), Running.String(), Failed.String(), Succeeded.String())
 	if err != nil {
 		return "", err
 	}
 	defer rows.Close()
 	var b strings.Builder
+	var wroteFinished bool
 	for rows.Next() {
 		var prompt, status, last string
 		var background bool
 		var seconds int
 		var calls, pages []string
-		if err := rows.Scan(&prompt, &status, &background, &seconds, &calls, &pages, &last); err != nil {
+		var finishedAt *time.Time
+		var outcome string
+		if err := rows.Scan(&prompt, &status, &background, &seconds, &calls, &pages, &last, &finishedAt, &outcome, nil); err != nil {
 			return "", err
+		}
+		if finishedAt != nil {
+			if !wroteFinished {
+				if b.Len() > 0 {
+					b.WriteByte('\n')
+				}
+				b.WriteString("Recently finished\n")
+				wroteFinished = true
+			}
+			fmt.Fprintf(&b, "- %q at %s: %s\n", prompt, finishedAt.UTC().Format(time.RFC3339), outcome)
+			continue
+		}
+		if b.Len() == 0 {
+			b.WriteString("Running or queued\n")
 		}
 		lane := "in the foreground"
 		if background {
