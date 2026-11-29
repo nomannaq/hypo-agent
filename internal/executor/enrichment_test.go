@@ -29,15 +29,22 @@ func TestEnrichmentPreservesInputAndReplaysRowReceipts(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 				t.Error(err)
 			}
+			if len(request.OutputSchema) != 2 || request.OutputSchema["properties"] == nil || request.OutputSchema["required"] == nil {
+				t.Errorf("unexpected Tavily root schema: %+v", request.OutputSchema)
+			}
 			fields, _ := request.OutputSchema["properties"].(map[string]any)
-			if request.Model != "mini" || fields["2"] == nil || (fields["1"] != nil) != (i == 2) {
+			if request.Model != "mini" || fields["field_2"] == nil || (fields["field_1"] != nil) != (i == 2) {
 				t.Errorf("wrong scope for row %d: %+v", i, request)
 			}
-			w.WriteHeader(http.StatusCreated)
+			if i == 1 {
+				w.WriteHeader(http.StatusOK) // The live API also acknowledges submissions with 200.
+			} else {
+				w.WriteHeader(http.StatusCreated)
+			}
 			fmt.Fprintf(w, `{"request_id":"task-%d","status":"pending"}`, i)
 		case "GET /research/task-1":
 			polls.Add(1)
-			fmt.Fprintf(w, `{"status":"completed","content":{"2":{"value":"Bristol | UK","source":%q}},"sources":[{"url":%q}]}`, source, source)
+			fmt.Fprintf(w, `{"status":"completed","content":{"field_2":{"value":"Bristol | UK","source":%q}},"sources":[{"url":%q}]}`, source, source)
 		case "GET /research/task-2":
 			polls.Add(1)
 			fmt.Fprint(w, `{"status":"failed"}`)
@@ -90,7 +97,7 @@ func TestEnrichmentValidatesCSVAndRejectsUnverifiedCitations(t *testing.T) {
 		t.Fatal(err)
 	}
 	result := table.markdown([]tool.ResearchTask{{
-		Status: "completed", Content: json.RawMessage(`{"1":{"value":"1900","source":"https://example.org"}}`),
+		Status: "completed", Content: json.RawMessage(`{"field_1":{"value":"1900","source":"https://example.org"}}`),
 	}})
 	if strings.Contains(result, "1900") || !strings.Contains(result, "No evidence found") {
 		t.Fatalf("rendered an unsupported citation: %s", result)

@@ -29,7 +29,7 @@ func (s Searcher) StartResearch(ctx context.Context, in ResearchRequest) (string
 		return "", errors.New("Tavily is not configured")
 	}
 	var task ResearchTask
-	if err := s.tavilyRequest(ctx, http.MethodPost, "/research", in, &task, http.StatusCreated); err != nil {
+	if err := s.tavilyRequest(ctx, http.MethodPost, "/research", in, &task, http.StatusOK, http.StatusCreated); err != nil {
 		return "", err
 	}
 	if task.ID == "" {
