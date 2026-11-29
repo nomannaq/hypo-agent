@@ -76,7 +76,10 @@ func scanEntry(row pgx.CollectableRow) (Entry, error) {
 func (s Store) Delete(ctx context.Context, owner int64, id string) (bool, error) {
 	tag, err := s.DB.Exec(ctx, `UPDATE memories SET deleted_at = COALESCE(deleted_at, now()),
 		content = NULL, embedding = NULL, embedding_model = NULL, embedding_next = NULL WHERE id = $1 AND user_id = $2`, id, owner)
-	return tag.RowsAffected() == 1, err
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
 }
 
 func (s Store) SummariesEnabled(ctx context.Context, owner int64) (bool, error) {
