@@ -13,10 +13,13 @@ import (
 )
 
 const EnrichmentWorkflowV2 = "agent-enrichment-v2"
+const EnrichmentWorkflowV3 = "agent-enrichment-v3"
+const EnrichmentWorkflowV4 = "agent-enrichment-v4"
+const EnrichmentWorkflowV5 = "agent-enrichment-v5"
 const EnrichmentResultKey = "/enrichment/result"
 
 func IsEnrichmentWorkflow(name string) bool {
-	return name == EnrichmentWorkflowName || name == EnrichmentWorkflowV2
+	return name == EnrichmentWorkflowName || name == EnrichmentWorkflowV2 || name == EnrichmentWorkflowV3 || name == EnrichmentWorkflowV4 || name == EnrichmentWorkflowV5
 }
 
 type EnrichmentPreview struct {
@@ -30,16 +33,23 @@ type EnrichmentResult struct {
 }
 
 type EnrichmentCell struct {
-	Value  string `json:"value,omitempty"`
-	Source string `json:"source,omitempty"`
-	Status string `json:"status,omitempty"`
+	Value     string `json:"value,omitempty"`
+	Source    string `json:"source,omitempty"`
+	Provider  string `json:"provider,omitempty"`
+	Status    string `json:"status,omitempty"`
+	Excerpt   string `json:"excerpt,omitempty"`
+	CheckedAt string `json:"checked_at,omitempty"`
+	Currency  string `json:"currency,omitempty"`
+	PayType   string `json:"pay_type,omitempty"`
+	Year      int    `json:"year,omitempty"`
 }
 
 const (
-	cellFailed     = "Research failed"
-	cellUncertain  = "Submission uncertain"
-	cellMissing    = "No evidence found"
-	cellUnresolved = "Final status unavailable"
+	cellConflicting = "Conflicting sources or identity"
+	cellFailed      = "Research failed"
+	cellUncertain   = "Submission uncertain"
+	cellMissing     = "No evidence found"
+	cellUnresolved  = "Final status unavailable"
 )
 
 type EnrichmentRetry struct {
@@ -84,10 +94,7 @@ func (table enrichmentTable) result() EnrichmentResult {
 func (result *EnrichmentResult) setRow(i int, columns []int, task tool.ResearchTask) {
 	var fields map[string]struct{ Value, Source string }
 	valid := task.Status == "completed" && json.Unmarshal(task.Content, &fields) == nil && fields != nil
-	sources := map[string]bool{}
-	for _, source := range task.Sources {
-		sources[source.URL] = true
-	}
+	sources := enrichmentSources(task)
 	for _, j := range columns {
 		cell := EnrichmentCell{Status: cellFailed}
 		switch {
@@ -98,16 +105,31 @@ func (result *EnrichmentResult) setRow(i int, columns []int, task tool.ResearchT
 		case valid:
 			cell.Status = cellMissing
 			field := fields[fieldKey(j)]
-			link, err := url.Parse(field.Source)
-			value := strings.TrimSpace(field.Value)
-			if err == nil && sources[field.Source] && link.User == nil && link.Hostname() != "" &&
-				(link.Scheme == "http" || link.Scheme == "https") && value != "" {
-				runes := []rune(value)
-				cell = EnrichmentCell{Value: string(runes[:min(len(runes), 500)]), Source: link.String()}
+			if verified, ok := verifiedEnrichmentCell(field.Value, field.Source, sources); ok {
+				cell = verified
 			}
 		}
 		result.Rows[i][j] = cell
 	}
+}
+
+func enrichmentSources(task tool.ResearchTask) map[string]bool {
+	sources := make(map[string]bool, len(task.Sources))
+	for _, source := range task.Sources {
+		sources[source.URL] = true
+	}
+	return sources
+}
+
+func verifiedEnrichmentCell(value, source string, sources map[string]bool) (EnrichmentCell, bool) {
+	link, err := url.Parse(source)
+	value = strings.TrimSpace(value)
+	if err != nil || !sources[source] || link.User != nil || link.Hostname() == "" ||
+		(link.Scheme != "http" && link.Scheme != "https") || value == "" {
+		return EnrichmentCell{}, false
+	}
+	runes := []rune(value)
+	return EnrichmentCell{Value: string(runes[:min(len(runes), 500)]), Source: link.String()}, true
 }
 
 func (result EnrichmentResult) markdown() string {

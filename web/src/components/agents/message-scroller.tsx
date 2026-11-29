@@ -20,11 +20,9 @@ import { cn } from "@/lib/utils";
 
 export const messageScrollerMessages = {
   label: "Conversation",
-  navigationLabel: "Message navigation",
+  navigationLabel: "User message navigation",
   preview: "Message",
   goToUser: "Go to user message {index} of {total}",
-  goToAssistant: "Go to assistant message {index} of {total}",
-  goToMessage: "Go to conversation message {index} of {total}",
 };
 
 export type MessageScrollerMessages = typeof messageScrollerMessages;
@@ -47,26 +45,14 @@ function getMessageText(message: HTMLElement) {
   return (surface.textContent ?? "").replace(/\s+/g, " ").trim();
 }
 
-function getMessagePreview(
-  message: HTMLElement,
-  emptyLabel: string,
-  assistantResponse?: HTMLElement,
-) {
+function getMessagePreview(message: HTMLElement, emptyLabel: string) {
   const text = getMessageText(message);
   if (!text) {
     return { label: emptyLabel, description: undefined };
   }
 
   if (text.length <= PREVIEW_TITLE_LENGTH) {
-    const responseText = assistantResponse
-      ? getMessageText(assistantResponse)
-      : "";
-    return {
-      label: text,
-      description: responseText
-        ? truncateMessageText(responseText, PREVIEW_DESCRIPTION_LENGTH)
-        : undefined,
-    };
+    return { label: text, description: undefined };
   }
 
   const titleExcerpt = text.slice(0, PREVIEW_TITLE_LENGTH);
@@ -76,14 +62,12 @@ function getMessagePreview(
       ? titleBoundary
       : PREVIEW_TITLE_LENGTH;
   const label = `${text.slice(0, titleEnd).trim()}…`;
-  const responseText = assistantResponse
-    ? getMessageText(assistantResponse)
-    : text.slice(titleEnd).trim();
   return {
     label,
-    description: responseText
-      ? truncateMessageText(responseText, PREVIEW_DESCRIPTION_LENGTH)
-      : undefined,
+    description: truncateMessageText(
+      text.slice(titleEnd).trim(),
+      PREVIEW_DESCRIPTION_LENGTH,
+    ),
   };
 }
 
@@ -100,7 +84,7 @@ export interface MessageScrollerProps extends ComponentPropsWithRef<"div"> {
   label?: string;
   /** Marks the transcript as waiting for more streamed content. */
   busy?: boolean;
-  /** Adds a compact rail for navigating between rendered Message rows. */
+  /** Adds a compact rail for navigating between user messages. */
   navigation?: "rail";
   /** Accessible label for the optional message navigation rail. */
   navigationLabel?: string;
@@ -233,7 +217,9 @@ export function MessageScroller({
     if (!content || !viewport) return;
 
     const messages = Array.from(
-      content.querySelectorAll<HTMLElement>('[data-slot="message"]'),
+      content.querySelectorAll<HTMLElement>(
+        '[data-slot="message"][data-from="user"]',
+      ),
     );
     const targets = new Map<string, HTMLElement>();
     const nextItems = messages.map((message, index) => {
@@ -244,31 +230,16 @@ export function MessageScroller({
         railIdRef.current.set(message, id);
       }
       targets.set(id, message);
-      const sender = message.dataset.from ?? "conversation";
-      const assistantResponse =
-        sender === "user"
-          ? messages
-              .slice(index + 1)
-              .find((candidate) => candidate.dataset.from === "assistant")
-          : undefined;
-      const preview = getMessagePreview(
-        message,
-        tRef.current("preview"),
-        assistantResponse,
-      );
+      const preview = getMessagePreview(message, tRef.current("preview"));
 
       return {
         id,
         label: preview.label,
         description: preview.description,
-        ariaLabel: tRef.current(
-          sender === "user"
-            ? "goToUser"
-            : sender === "assistant"
-              ? "goToAssistant"
-              : "goToMessage",
-          { index: index + 1, total: messages.length },
-        ),
+        ariaLabel: tRef.current("goToUser", {
+          index: index + 1,
+          total: messages.length,
+        }),
       };
     });
 
@@ -286,7 +257,7 @@ export function MessageScroller({
       return unchanged ? current : nextItems;
     });
     setRailOverflowing(
-      viewport.scrollHeight > viewport.clientHeight + 1 && messages.length > 1,
+      viewport.scrollHeight > viewport.clientHeight + 1 && messages.length > 0,
     );
   }, [navigation]);
 
@@ -409,13 +380,7 @@ export function MessageScroller({
       const target = railTargetsRef.current.get(item.id);
       if (!viewport || !target) return;
 
-      const lastItem = railItems.at(-1)?.id === item.id;
       setActiveRailId(item.id);
-      if (lastItem) {
-        setFollowing(true);
-        scrollToEnd(reduce || !smooth ? "auto" : "smooth");
-        return;
-      }
 
       setFollowing(false);
       programmaticScrollRef.current = true;
@@ -438,7 +403,7 @@ export function MessageScroller({
         programmaticScrollRef.current = false;
       }, behavior === "smooth" ? 320 : 0);
     },
-    [railItems, reduce, scrollToEnd, setFollowing, smooth],
+    [reduce, setFollowing, smooth],
   );
 
   const viewport = (

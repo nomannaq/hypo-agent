@@ -170,7 +170,8 @@ func main() {
 
 	withMessaging := withRecurrence
 	withMessaging.WorkflowType = executor.MessagingWorkflowName
-	withMessaging.System += " Text alongside a tool call is public. Give the answer or outcome in the first sentence. Skip preambles, generic acknowledgments, filler, apologies, and recaps. Answer quick factual questions in 1–3 sentences without headings or lists. In longer answers, use 2–4 sentences per paragraph and short sections as needed, with ## or ### headings only. Use tables to compare several attributes, numbered lists only for sequences or rankings, and bullets with bold lead-ins (- **Term:** explanation) for parallel points. Use prose for advice or narrative. Fence only code or commands and tag the language. Bold key terms or the decisive number sparingly. Skip emoji. For completed work, mention material gaps and any useful next step."
+	withMessaging.System += " Text alongside a tool call is public. For final replies, follow these guidelines. " + executor.ReplyFormat +
+		" For completed work, mention material gaps and any useful next step."
 	messagingTools := append(slices.Clone(recurringTools), tool.SendMessage())
 	withMessaging.Tools = messagingTools
 	withMessaging.PrivateTools = append(slices.Clone(withRecurrence.PrivateTools), tool.SendMessageName)
@@ -245,6 +246,15 @@ func main() {
 	temporalkernel.RegisterWorkflow(w, executor.DeepResearchWorkerName, deepWorker.Workflow, temporalkernel.DefaultOptions)
 	temporalkernel.RegisterWorkflow(w, executor.EnrichmentWorkflowName, runner.EnrichmentWorkflow, temporalkernel.DefaultOptions)
 	temporalkernel.RegisterWorkflow(w, executor.EnrichmentWorkflowV2, runner.EnrichmentWorkflow, temporalkernel.DefaultOptions)
+	temporalkernel.RegisterWorkflow(w, executor.EnrichmentWorkflowV3, runner.EnrichmentWorkflow, temporalkernel.DefaultOptions)
+	temporalkernel.RegisterWorkflow(w, executor.EnrichmentWorkflowV4, runner.EnrichmentWorkflow, temporalkernel.DefaultOptions)
+	temporalkernel.RegisterWorkflow(w, executor.EnrichmentWorkflowV5, runner.EnrichmentWorkflow, temporalkernel.DefaultOptions)
+	temporalkernel.RegisterWorkflow(w, executor.EnrichmentRowWorkflowName, executor.EnrichmentRowWorkflow, temporalkernel.DefaultOptions)
+	temporalkernel.RegisterActivity(w, executor.EnrichmentClaimActivityName, executor.EnrichmentClaimActivity(func(ctx context.Context, claim executor.EnrichmentClaim) (bool, error) {
+		return web.VerifyEnrichmentClaim(ctx, claim.URL, claim.Entity, claim.Employer, claim.Value, claim.Excerpt)
+	}))
+	temporalkernel.RegisterActivity(w, executor.EnrichmentEvidenceActivityName, executor.EnrichmentEvidenceActivity(web.EnrichmentEvidence))
+	temporalkernel.RegisterActivity(w, executor.EnrichmentRegistryActivityName, executor.EnrichmentRegistryActivity(tool.CompanyRegistry))
 	temporalkernel.RegisterActivity(w, executor.EnrichmentResultActivityName, executor.EnrichmentResultActivity(saveEnrichmentResult(db)))
 	for name, fn := range executor.EnrichmentActivities(enrichmentSubmitter(db, web), web.ResearchStatus) {
 		temporalkernel.RegisterActivity(w, name, fn)

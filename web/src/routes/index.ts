@@ -14,7 +14,10 @@ export const agent = route('/agent');
 export const agentChat = (id: string) =>
     `${agent.url()}?chat=${encodeURIComponent(id)}`;
 export const newAgentChat = () => `${agent.url()}?new=1`;
+export const conversationAPI = (id: string) =>
+    `/api/conversations/${encodeURIComponent(id)}`;
 export const enrichmentPreview = route('/api/enrichment/preview', 'post').url;
+export const startEnrichment = route('/api/enrichment', 'post').url;
 export const enrichmentResult = (id: string) =>
     `/api/runs/${encodeURIComponent(id)}/enrichment`;
 export const schedules = route('/schedules');
@@ -26,3 +29,10 @@ export const logout = route('/logout', 'post');
 
 export const cancelRun = (id: string) =>
     route(`/api/runs/${encodeURIComponent(id)}/cancel`, 'post')();
+export const runEvents = (id: string) =>
+    `/api/runs/${encodeURIComponent(id)}/events`;
+
+export const enrichmentSheets = (id?: string) =>
+    '/api/enrichment/sheets' + (id ? '/' + encodeURIComponent(id) : '');
+export const enrichmentJobs = (id?: string) =>
+    '/api/enrichment/jobs' + (id ? '/' + encodeURIComponent(id) : '');

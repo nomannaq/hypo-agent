@@ -20,7 +20,10 @@ import (
 const EnrichmentWorkflowName = "agent-enrichment-v1"
 const EnrichmentRejectedReceipt = "!rejected"
 
-var ErrEnrichmentInput = errors.New("enrichment needs CSV or tab-separated data with a header, 1–10 rows, and 1–5 fields after the identifying column")
+const MaxEnrichmentRows = 25
+const MaxEnrichmentColumns = 12
+
+var ErrEnrichmentInput = errors.New("enrichment needs CSV or tab-separated data with a header, 1–25 rows, and 1–11 fields after the identifying column")
 
 type enrichmentTable struct {
 	headers []string
@@ -35,6 +38,18 @@ func ValidateEnrichment(prompt string) error {
 func ValidateEnrichmentGrid(prompt string) error {
 	_, err := readEnrichmentMode(prompt, true, true)
 	return err
+}
+
+func ValidEnrichmentDimensions(table EnrichmentPreview) bool {
+	if len(table.Headers) < 2 || len(table.Headers) > MaxEnrichmentColumns || len(table.Rows) < 1 || len(table.Rows) > MaxEnrichmentRows {
+		return false
+	}
+	for _, row := range table.Rows {
+		if len(row) != len(table.Headers) {
+			return false
+		}
+	}
+	return true
 }
 
 func PreviewEnrichment(prompt string) (EnrichmentPreview, error) {
@@ -53,7 +68,7 @@ func previewEnrichment(prompt string, allowTSV bool) (EnrichmentPreview, error) 
 		reader = csv.NewReader(strings.NewReader(prompt))
 		headers, err = reader.Read()
 	}
-	if err != nil || len(headers) < 2 || len(headers) > 6 {
+	if err != nil || len(headers) < 2 || len(headers) > MaxEnrichmentColumns {
 		return preview, ErrEnrichmentInput
 	}
 	preview.Headers = headers
@@ -62,7 +77,7 @@ func previewEnrichment(prompt string, allowTSV bool) (EnrichmentPreview, error) 
 		if errors.Is(err, io.EOF) {
 			break
 		}
-		if err != nil || len(preview.Rows) == 10 {
+		if err != nil || len(preview.Rows) == MaxEnrichmentRows {
 			return EnrichmentPreview{}, fmt.Errorf("%w; each row must match the header width", ErrEnrichmentInput)
 		}
 		preview.Rows = append(preview.Rows, row)
@@ -81,6 +96,9 @@ func readEnrichmentMode(prompt string, allowTSV, discover bool) (enrichmentTable
 	preview, err := previewEnrichment(prompt, allowTSV)
 	if err != nil {
 		return enrichmentTable{}, err
+	}
+	if !discover && (len(preview.Headers) > 6 || len(preview.Rows) > 10) {
+		return enrichmentTable{}, ErrEnrichmentInput
 	}
 	seen := map[string]bool{}
 	for i, header := range preview.Headers {
@@ -170,7 +188,8 @@ func (r *Runner) EnrichmentWorkflow(c kernel.Ctx, input []byte) ([]byte, error) 
 	if err := json.Unmarshal(input, &in); err != nil {
 		return nil, err
 	}
-	strictDiscovery := in.Workflow == EnrichmentWorkflowV4
+	verifyFields := in.Workflow == EnrichmentWorkflowV5
+	strictDiscovery := in.Workflow == EnrichmentWorkflowV4 || verifyFields
 	discover := in.Workflow == EnrichmentWorkflowV3 || strictDiscovery
 	table, err := readEnrichmentMode(in.Prompt, in.Workflow == EnrichmentWorkflowV2 || discover, discover)
 	if err != nil {
@@ -202,7 +221,7 @@ func (r *Runner) EnrichmentWorkflow(c kernel.Ctx, input []byte) ([]byte, error) 
 	if err := apply(agent.Event{Kind: agent.UserMessage, Text: in.Prompt}); err != nil {
 		return nil, err
 	}
-	if discover {
+	if discover && (in.EnrichmentSelection == nil || in.EnrichmentSelection.Mode == "discover") {
 		if err := discoverEnrichmentRows(c, table, &result, strictDiscovery, in.EnrichmentDiscovered, apply); err != nil {
 			return nil, err
 		}
@@ -213,7 +232,7 @@ func (r *Runner) EnrichmentWorkflow(c kernel.Ctx, input []byte) ([]byte, error) 
 		if discover && strings.TrimSpace(row[0]) == "" {
 			continue
 		}
-		if len(enrichmentColumns(result.Rows[i], row, in.EnrichmentRetry != nil)) > 0 {
+		if len(in.EnrichmentSelection.fields(i, enrichmentColumns(result.Rows[i], row, in.EnrichmentRetry != nil))) > 0 {
 			id := strconv.Itoa(i + 1)
 			calls = append(calls, agent.ToolCall{ID: id, Name: "enrich_row", Args: json.RawMessage(fmt.Sprintf(`{"row":%s}`, id))})
 			rows = append(rows, i)
@@ -225,35 +244,41 @@ func (r *Runner) EnrichmentWorkflow(c kernel.Ctx, input []byte) ([]byte, error) 
 		}
 	}
 
-	// ponytail: complete one row at a time. A batch is capped at ten rows;
-	// bounded concurrent polling can be added under a new workflow version.
-	for j, i := range rows {
-		step := "enrich/" + calls[j].ID
-		columns := enrichmentColumns(result.Rows[i], table.rows[i], in.EnrichmentRetry != nil)
-		request := researchColumns(table.headers, table.rows[i], columns)
-		if strictDiscovery {
-			request.Input += " Confirm the identity against the known employer, role, location, and other identifiers when present. A name match alone is insufficient. Leave fields empty if the evidence could refer to a different entity."
-			if source := result.Rows[i][0].Source; source != "" {
-				request.Input += " Use this identity source as the anchor for the same entity: " + source
-			}
-		}
-		task, err := enrichRow(c, step, request)
-		if fatal(err) {
+	if verifyFields {
+		if err := enrichGridRows(c, table, &result, in.EnrichmentSelection, rows, apply); err != nil {
 			return nil, err
 		}
-		result.setRow(i, columns, task)
-		note := "Row checked."
-		if err != nil {
-			note = "Could not verify this row."
-			switch task.Status {
-			case "uncertain":
-				note = "Tavily may have accepted this row. Its request ID could not be recovered."
-			case "unresolved":
-				note = "Tavily accepted this row, but its final status could not be confirmed."
+	} else {
+		// ponytail: complete one row at a time. A batch is capped at ten rows;
+		// bounded concurrent polling can be added under a new workflow version.
+		for j, i := range rows {
+			step := "enrich/" + calls[j].ID
+			columns := in.EnrichmentSelection.fields(i, enrichmentColumns(result.Rows[i], table.rows[i], in.EnrichmentRetry != nil))
+			request := researchColumns(table.headers, table.rows[i], columns)
+			if strictDiscovery {
+				request.Input += " Confirm the identity against the known employer, role, location, and other identifiers when present. A name match alone is insufficient. Leave fields empty if the evidence could refer to a different entity."
+				if source := result.Rows[i][0].Source; source != "" {
+					request.Input += " Use this identity source as the anchor for the same entity: " + source
+				}
 			}
-		}
-		if err := apply(agent.Event{Kind: agent.ToolResult, CallID: calls[j].ID, Text: note, IsError: err != nil}); err != nil {
-			return nil, err
+			task, err := enrichRow(c, step, request)
+			if fatal(err) {
+				return nil, err
+			}
+			result.setRow(i, columns, task)
+			note := "Row checked."
+			if err != nil {
+				note = "Could not verify this row."
+				switch task.Status {
+				case "uncertain":
+					note = "Tavily may have accepted this row. Its request ID could not be recovered."
+				case "unresolved":
+					note = "Tavily accepted this row, but its final status could not be confirmed."
+				}
+			}
+			if err := apply(agent.Event{Kind: agent.ToolResult, CallID: calls[j].ID, Text: note, IsError: err != nil}); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if in.Workflow == EnrichmentWorkflowV2 || discover {
@@ -283,6 +308,10 @@ func discoverEnrichmentRows(c kernel.Ctx, table enrichmentTable, result *Enrichm
 	}
 	if len(empty) == 0 {
 		return nil
+	}
+	// Cap discovery per request while allowing larger batches for known rows.
+	if strict {
+		empty = empty[:min(10, len(empty))]
 	}
 	if strict && len(examples) == 0 {
 		for _, index := range empty {
@@ -426,8 +455,12 @@ func enrichmentEmployerName(name string) string {
 }
 
 func enrichRow(c kernel.Ctx, step string, in tool.ResearchRequest) (tool.ResearchTask, error) {
+	return enrichRowFor(c, c.RunID(), step, in)
+}
+
+func enrichRowFor(c kernel.Ctx, rootID, step string, in tool.ResearchRequest) (tool.ResearchTask, error) {
 	id, err := kernel.Call(c, step+"/start", enrichmentStart, EnrichmentStart{
-		RunID: c.RunID(), Key: c.RunID() + "/" + step, Request: in,
+		RunID: rootID, Key: rootID + "/" + step, Request: in,
 	})
 	if err != nil {
 		return tool.ResearchTask{}, err

@@ -66,7 +66,7 @@ export default function Memory({
                     No saved memories.
                 </p>
             ) : (
-                <ul className="divide-y">
+                <ul className="divide-y divide-border/60 border-t border-border/60">
                     {entries.map((entry) => (
                         <li
                             key={entry.id}

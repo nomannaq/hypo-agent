@@ -90,10 +90,18 @@ func main() {
 	mux.HandleFunc("POST /logout", s.logout)
 
 	mux.HandleFunc("GET /agent", s.authOnly(s.agentPage))
+	mux.HandleFunc("PATCH /api/conversations/{id}", s.authOnly(s.renameConversation))
+	mux.HandleFunc("DELETE /api/conversations/{id}", s.authOnly(s.deleteConversation))
 	mux.HandleFunc("GET /schedules", s.authOnly(s.schedulesPage))
 	mux.HandleFunc("DELETE /api/schedules/{id}", s.authOnly(s.cancelSchedule))
 	mux.HandleFunc("GET /api/chat/socket", s.chatSocket)
 	mux.HandleFunc("POST /api/runs", s.authOnly(s.startRun))
+	mux.HandleFunc("POST /api/enrichment", s.authOnly(s.startEnrichment))
+	mux.HandleFunc("GET /api/enrichment/sheets", s.authOnly(s.listEnrichmentSheets))
+	mux.HandleFunc("GET /api/enrichment/sheets/{id}", s.authOnly(s.openEnrichmentSheet))
+	mux.HandleFunc("PUT /api/enrichment/sheets/{id}", s.authOnly(s.saveEnrichmentSheet))
+	mux.HandleFunc("GET /api/enrichment/jobs", s.authOnly(s.listEnrichmentJobs))
+	mux.HandleFunc("GET /api/enrichment/jobs/{id}", s.authOnly(s.openEnrichmentJob))
 	mux.HandleFunc("POST /api/enrichment/preview", s.authOnly(s.enrichmentPreview))
 	mux.HandleFunc("GET /api/runs/{id}/enrichment", s.authOnly(s.enrichmentInfo))
 	mux.HandleFunc("GET /api/runs/{id}/enrichment.csv", s.authOnly(s.enrichmentCSV))
@@ -140,6 +148,14 @@ func (s *server) page(component string) http.HandlerFunc {
 }
 
 func (s *server) render(w http.ResponseWriter, r *http.Request, component string, props ...inertia.Props) {
+	if component == "schedules" || strings.HasPrefix(component, "settings/") {
+		chats, err := s.conversationLinks(r.Context(), currentUser(r).ID)
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		props = append(props, inertia.Props{"conversations": chats})
+	}
 	if err := s.app.Render(w, r, component, props...); err != nil {
 		s.fail(w, err)
 	}
