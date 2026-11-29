@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -94,7 +95,13 @@ func admitRun(ctx context.Context, tx pgx.Tx, req Request) (Receipt, error) {
 			}
 			modeChanged := executor.IsDeepResearchWorkflow(accepted.Workflow) != executor.IsDeepResearchWorkflow(req.Input.Workflow) ||
 				executor.IsEnrichmentWorkflow(accepted.Workflow) != executor.IsEnrichmentWorkflow(req.Input.Workflow)
-			if modeChanged || prompt != req.Input.Prompt || (req.ConversationID != "" && req.ConversationID != existing.ConversationID) {
+			linked := req.ConversationID != "" || req.NewConversationID != ""
+			enrichmentScopeChanged := executor.IsEnrichmentWorkflow(req.Input.Workflow) && linked != (existing.ConversationID != "")
+			if modeChanged || enrichmentScopeChanged || prompt != req.Input.Prompt ||
+				!slices.Equal(accepted.EnrichmentDiscovered, req.Input.EnrichmentDiscovered) ||
+				!slices.Equal(accepted.EnrichmentColumnOrder, req.Input.EnrichmentColumnOrder) ||
+				!reflect.DeepEqual(accepted.EnrichmentSelection, req.Input.EnrichmentSelection) ||
+				(req.ConversationID != "" && req.ConversationID != existing.ConversationID) {
 				return Receipt{}, ErrRequestConflict
 			}
 			return existing, nil

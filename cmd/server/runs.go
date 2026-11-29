@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,14 +33,18 @@ const pingEvery = 15 * time.Second
 
 // Older HTTP clients can still send their own message history.
 type runRequest struct {
-	ConversationID  string               `json:"conversation_id"`
-	RequestID       string               `json:"request_id"`
-	Prompt          string               `json:"prompt"`
-	DeepResearch    bool                 `json:"deep_research"`
-	Enrichment      bool                 `json:"enrichment"`
-	EnrichmentRetry string               `json:"enrichment_retry,omitempty"`
-	Messages        []chatHistoryMessage `json:"messages"`
-	InitialHistory  []chatHistoryMessage `json:"initial_history"`
+	ConversationID      string                        `json:"conversation_id"`
+	RequestID           string                        `json:"request_id"`
+	Prompt              string                        `json:"prompt"`
+	DeepResearch        bool                          `json:"deep_research"`
+	Enrichment          bool                          `json:"enrichment"`
+	EnrichmentRetry     string                        `json:"enrichment_retry,omitempty"`
+	DiscoveredRows      []int                         `json:"discovered_rows,omitempty"`
+	ColumnOrder         []int                         `json:"column_order,omitempty"`
+	EnrichmentSelection *executor.EnrichmentSelection `json:"selection,omitempty"`
+	Messages            []chatHistoryMessage          `json:"messages"`
+	InitialHistory      []chatHistoryMessage          `json:"initial_history"`
+	standalone          bool
 }
 
 type chatHistoryMessage struct {
@@ -55,6 +60,12 @@ func (s *server) admitRun(ctx context.Context, owner int64, in runRequest) (runt
 		Input: executor.Input{Workflow: executor.ResponsiveWorkflowName, Skills: s.skills},
 	}
 	if strings.HasPrefix(in.RequestID, "retry-enrichment/") {
+		return runtime.Receipt{}, errInvalidRun
+	}
+	if in.standalone && (in.ConversationID != "" || len(in.InitialHistory) != 0 || in.EnrichmentRetry != "") {
+		return runtime.Receipt{}, errInvalidRun
+	}
+	if len(in.DiscoveredRows) > executor.MaxEnrichmentRows || ((len(in.DiscoveredRows) > 0 || len(in.ColumnOrder) > 0 || in.EnrichmentSelection != nil) && !in.standalone) {
 		return runtime.Receipt{}, errInvalidRun
 	}
 	if in.EnrichmentRetry != "" {
@@ -79,10 +90,29 @@ func (s *server) admitRun(ctx context.Context, owner int64, in runRequest) (runt
 		if len(in.Prompt) > 32<<10 {
 			return runtime.Receipt{}, errInvalidRun
 		}
-		if err := executor.ValidateEnrichment(in.Prompt); err != nil {
+		req.Input.Workflow = executor.EnrichmentWorkflowV2
+		validate := executor.ValidateEnrichment
+		if in.standalone {
+			req.Input.Workflow = executor.EnrichmentWorkflowV5
+			req.Input.EnrichmentDiscovered = in.DiscoveredRows
+			if len(in.ColumnOrder) > 0 {
+				preview, err := executor.PreviewEnrichment(in.Prompt)
+				if err != nil || len(in.ColumnOrder) != len(preview.Headers) {
+					return runtime.Receipt{}, errInvalidRun
+				}
+				for index, column := range slices.Sorted(slices.Values(in.ColumnOrder)) {
+					if index != column {
+						return runtime.Receipt{}, errInvalidRun
+					}
+				}
+				req.Input.EnrichmentColumnOrder = in.ColumnOrder
+			}
+			req.Input.EnrichmentSelection = in.EnrichmentSelection
+			validate = func(prompt string) error { return executor.ValidateEnrichmentSelection(prompt, in.EnrichmentSelection) }
+		}
+		if err := validate(in.Prompt); err != nil {
 			return runtime.Receipt{}, err
 		}
-		req.Input.Workflow = executor.EnrichmentWorkflowV2
 	}
 	if in.DeepResearch {
 		req.Input.Workflow = executor.DeepResearchWorkflowV4
@@ -125,7 +155,7 @@ func (s *server) admitRun(ctx context.Context, owner int64, in runRequest) (runt
 				req.Input.History = append(req.Input.History, agent.Message{Role: agent.Role(m.Role), Text: m.Content})
 			}
 		}
-		if req.ConversationID == "" {
+		if req.ConversationID == "" && !in.standalone {
 			req.NewConversationID = "chat-" + rand.Text()
 		}
 	}
@@ -133,10 +163,20 @@ func (s *server) admitRun(ctx context.Context, owner int64, in runRequest) (runt
 }
 
 func (s *server) startRun(w http.ResponseWriter, r *http.Request) {
+	s.startRunRequest(w, r, false)
+}
+
+func (s *server) startEnrichment(w http.ResponseWriter, r *http.Request) {
+	s.startRunRequest(w, r, true)
+}
+
+func (s *server) startRunRequest(w http.ResponseWriter, r *http.Request, standalone bool) {
 	var in runRequest
 	if !s.decode(w, r, &in) {
 		return
 	}
+	in.standalone = standalone
+	in.Enrichment = in.Enrichment || standalone
 	receipt, err := s.admitRun(r.Context(), currentUser(r).ID, in)
 
 	switch {
@@ -174,7 +214,7 @@ func (s *server) startWorkflow(ctx context.Context, id string, input []byte) err
 	switch workflowName {
 	case "":
 		workflowName = executor.WorkflowName
-	case executor.MemoryWorkflowName, executor.SkillsWorkflowName, executor.SchedulingWorkflowName, executor.ScheduledWorkflowName, executor.RecurringWorkflowName, executor.MessagingWorkflowName, executor.DiscoveryWorkflowName, executor.DeepResearchWorkflowName, executor.DeepResearchWorkflowV2, executor.DeepResearchWorkflowV3, executor.DeepResearchWorkflowV4, executor.OrchestratorWorkflowName, executor.ConversationalWorkflowName, executor.ResponsiveWorkflowName, executor.ScheduledWorkflowV2, executor.EnrichmentWorkflowName, executor.EnrichmentWorkflowV2:
+	case executor.MemoryWorkflowName, executor.SkillsWorkflowName, executor.SchedulingWorkflowName, executor.ScheduledWorkflowName, executor.RecurringWorkflowName, executor.MessagingWorkflowName, executor.DiscoveryWorkflowName, executor.DeepResearchWorkflowName, executor.DeepResearchWorkflowV2, executor.DeepResearchWorkflowV3, executor.DeepResearchWorkflowV4, executor.OrchestratorWorkflowName, executor.ConversationalWorkflowName, executor.ResponsiveWorkflowName, executor.ScheduledWorkflowV2, executor.EnrichmentWorkflowName, executor.EnrichmentWorkflowV2, executor.EnrichmentWorkflowV3, executor.EnrichmentWorkflowV4, executor.EnrichmentWorkflowV5:
 	default:
 		return fmt.Errorf("unknown workflow type %q", workflowName)
 	}

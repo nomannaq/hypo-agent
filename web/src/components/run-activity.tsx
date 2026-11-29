@@ -120,7 +120,7 @@ function WorkProgress({ label, turn }: { label: string; turn: ActivityTurn }) {
         <AgentProgress
             label={label}
             initialSeconds={initialSeconds}
-            className="max-w-full motion-reduce:[&_[aria-hidden=true]>span]:opacity-70! [&>span:nth-child(2)]:truncate"
+            className="h-7 max-w-full gap-2 motion-reduce:[&_[aria-hidden=true]>span]:opacity-70! [&>span:first-child]:size-3.5 [&>span:last-child]:shrink-0 [&>span:last-child]:text-xs [&>span:last-child]:whitespace-nowrap [&>span:nth-child(2)]:truncate"
         />
     );
 }

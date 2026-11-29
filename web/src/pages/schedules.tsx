@@ -1,6 +1,5 @@
 import { Head, Link, router } from '@inertiajs/react';
 import { useState } from 'react';
-import Heading from '@/components/heading';
 import { Button } from '@/components/ui/button';
 import {
     agentChat,
@@ -71,12 +70,16 @@ export default function Schedules({ schedules }: { schedules: Schedule[] }) {
     };
 
     return (
-        <section className="mx-auto w-full max-w-3xl space-y-6 overflow-auto px-6 py-8">
+        <section className="mx-auto w-full max-w-5xl space-y-6 px-4 py-5 sm:px-8 sm:py-8">
             <Head title="Schedules" />
-            <Heading
-                title="Schedules"
-                description="Ask in a chat to schedule a reminder or research task."
-            />
+            <header className="space-y-1">
+                <h1 className="text-2xl font-semibold tracking-tight">
+                    Schedules
+                </h1>
+                <p className="text-sm text-muted-foreground">
+                    Ask in a chat to schedule a reminder or research task.
+                </p>
+            </header>
             {message && (
                 <p role="status" className="text-sm">
                     {message}{' '}
@@ -92,14 +95,14 @@ export default function Schedules({ schedules }: { schedules: Schedule[] }) {
                     No schedules yet.
                 </p>
             ) : (
-                <ul className="divide-y">
+                <ul className="divide-y divide-border/60 border-t border-border/60">
                     {schedules.map((entry) => (
                         <li
                             key={entry.id}
-                            className="flex items-start justify-between gap-4 py-4"
+                            className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3 py-4"
                         >
-                            <div className="min-w-0 space-y-1">
-                                <p className="break-words whitespace-pre-wrap">
+                            <div className="min-w-0 flex-1 basis-56 space-y-1.5">
+                                <p className="font-medium break-words whitespace-pre-wrap">
                                     {entry.prompt}
                                 </p>
                                 <p className="text-sm text-muted-foreground">
@@ -138,7 +141,7 @@ export default function Schedules({ schedules }: { schedules: Schedule[] }) {
                             </div>
                             {entry.status === 'pending' && (
                                 <Button
-                                    variant="outline"
+                                    variant="ghost"
                                     size="sm"
                                     disabled={!!cancelling}
                                     onClick={() => cancel(entry)}
