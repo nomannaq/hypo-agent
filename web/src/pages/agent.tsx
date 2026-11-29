@@ -7,8 +7,7 @@ import {
     useMotionValue,
 } from 'motion/react';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
-import Markdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import { AssistantMarkdown } from '@/components/assistant-markdown';
 import {
     Message,
     MessageContent,
@@ -47,6 +46,10 @@ type RunLifecycle = {
     waiting_for?: 'capacity';
 };
 
+// The socket marks arrivals in memory. JSON snapshots leave the symbol out.
+const liveReply = Symbol('liveReply');
+type TurnEvent = AgentEvent & { [liveReply]?: true };
+
 type Turn = {
     id: number;
     from: 'user' | 'assistant';
@@ -60,10 +63,11 @@ type Turn = {
     lifecycle?: RunLifecycle;
     cancelling?: boolean;
     retryPrompt?: string;
-    events?: AgentEvent[];
+    events?: TurnEvent[];
     children?: RunChild[];
     latestChildId?: string;
     status?: 'queued' | 'working' | 'done' | 'error';
+    restoredThrough?: number; // legacy journal entries replayed on reload
     startedAt?: number; // performance.now() when the first event arrived
     seconds?: number; // how long the run took
 };
@@ -84,7 +88,16 @@ const loadTurns = (): Turn[] => {
                       text: 'The page reloaded before the run started.',
                   }
                 : t.status === 'working' || t.status === 'queued'
-                  ? { ...t, events: [], messages: [], startedAt: undefined }
+                  ? {
+                        ...t,
+                        events: [],
+                        messages: [],
+                        startedAt: undefined,
+                        restoredThrough: Math.max(
+                            t.restoredThrough ?? -1,
+                            t.events?.at(-1)?.seq ?? -1,
+                        ),
+                    }
                   : t,
         );
     } catch {
@@ -151,6 +164,7 @@ type DeliveredReport = {
     id: string;
     lead: string;
     text: string;
+    animate?: boolean;
     failed: boolean;
     journal: Turn;
 };
@@ -201,6 +215,7 @@ function placeReports(turns: Turn[]) {
             id: reportID(turn),
             lead: excerpt ? `${label} · ${excerpt}` : label,
             text,
+            animate: final?.[liveReply],
             failed,
             journal: turn,
         };
@@ -227,45 +242,6 @@ const assistantMessages = (turn: Turn) => {
         : (turn.messages ??
               (turn.status === 'done' && turn.text ? [turn.text] : []));
 };
-
-function AssistantMarkdown({ text }: { text: string }) {
-    return (
-        <div className="assistant-prose">
-            <Markdown
-                remarkPlugins={[remarkGfm]}
-                skipHtml
-                disallowedElements={['img']}
-                components={{
-                    a: ({ href, children }) =>
-                        href ? (
-                            <a
-                                href={href}
-                                target={
-                                    /^https?:\/\/|^\/\//i.test(href)
-                                        ? '_blank'
-                                        : undefined
-                                }
-                                rel="noopener noreferrer"
-                            >
-                                {children}
-                            </a>
-                        ) : (
-                            children
-                        ),
-                    table: ({ children }) => (
-                        <div className="overflow-x-auto">
-                            <table className="border-collapse">
-                                {children}
-                            </table>
-                        </div>
-                    ),
-                }}
-            >
-                {text}
-            </Markdown>
-        </div>
-    );
-}
 
 type ChatFrame =
     | {
@@ -316,7 +292,7 @@ type UserRequest = {
 };
 
 type TimelineItem =
-    | { kind: 'message'; seq: number; text: string }
+    | { kind: 'message'; seq: number; text: string; animate?: boolean }
     | { kind: 'request'; seq: number; request: UserRequest }
     | { kind: 'plan'; seq: number; items: TodoItem[] }
     | { kind: 'screenshot'; seq: number; id: string };
@@ -333,7 +309,12 @@ const timeline = (turn: Turn, omitFinal = false): TimelineItem[] => {
     events.forEach((event, index) => {
         const seq = event.seq ?? index;
         if (event.assistant_message && !(omit && index === events.length - 1)) {
-            items.push({ kind: 'message', seq, text: event.assistant_message });
+            items.push({
+                kind: 'message',
+                seq,
+                text: event.assistant_message,
+                animate: event[liveReply],
+            });
         }
         if (event.kind === 'model_reply') {
             calls.clear();
@@ -762,7 +743,16 @@ function Chat({
                         ...t,
                         status: 'working',
                         startedAt,
-                        events: [...(t.events ?? []), e],
+                        events: [
+                            ...(t.events ?? []),
+                            {
+                                ...e,
+                                [liveReply]:
+                                    frame.seq > (t.restoredThrough ?? -1)
+                                        ? true
+                                        : undefined,
+                            },
+                        ],
                         finishedAt: frame.finished_at,
                         backgroundResearch:
                             frame.background_research || t.backgroundResearch,
@@ -960,7 +950,6 @@ function Chat({
                                                 id={turn.id}
                                                 from="assistant"
                                                 tabIndex={-1}
-                                                animateIn
                                             >
                                                 <div className="min-w-0">
                                                     <p className="truncate text-sm text-muted-foreground">
@@ -977,6 +966,9 @@ function Chat({
                                                         <>
                                                             <AssistantMarkdown
                                                                 text={turn.text}
+                                                                animate={
+                                                                    turn.animate
+                                                                }
                                                             />
                                                             <RunSources
                                                                 turn={
@@ -1014,12 +1006,17 @@ function Chat({
                                                 <Message
                                                     key={`${item.kind}/${item.seq}`}
                                                     from="assistant"
-                                                    animateIn
+                                                    animateIn={
+                                                        item.kind !== 'message'
+                                                    }
                                                 >
                                                     {item.kind === 'message' ? (
                                                         <div className="min-w-0">
                                                             <AssistantMarkdown
                                                                 text={item.text}
+                                                                animate={
+                                                                    item.animate
+                                                                }
                                                             />
                                                             {turn.status ===
                                                                 'done' &&

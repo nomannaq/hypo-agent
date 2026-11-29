@@ -2,7 +2,6 @@
 
 @import 'tw-animate-css';
 
-
 @custom-variant dark (&:is(.dark *));
 
 @theme {
@@ -184,25 +183,45 @@
     --animate-shimmer: shimmer 2.5s linear infinite;
 
     @keyframes marquee {
-        from { transform: translateX(0); }
-        to { transform: translateX(calc(-100% - var(--gap, 1rem))); }
+        from {
+            transform: translateX(0);
+        }
+        to {
+            transform: translateX(calc(-100% - var(--gap, 1rem)));
+        }
     }
     @keyframes marquee-vertical {
-        from { transform: translateY(0); }
-        to { transform: translateY(calc(-100% - var(--gap, 1rem))); }
+        from {
+            transform: translateY(0);
+        }
+        to {
+            transform: translateY(calc(-100% - var(--gap, 1rem)));
+        }
     }
     @keyframes shimmer {
-        from { background-position: 200% 0; }
-        to { background-position: -200% 0; }
+        from {
+            background-position: 200% 0;
+        }
+        to {
+            background-position: -200% 0;
+        }
     }
 }
 
 @layer utilities {
-    .scrollbar-hide::-webkit-scrollbar { display: none; }
-    .scrollbar-hide { scrollbar-width: none; }
+    .scrollbar-hide::-webkit-scrollbar {
+        display: none;
+    }
+    .scrollbar-hide {
+        scrollbar-width: none;
+    }
 
     .mask-radial-fade {
-        mask-image: radial-gradient(ellipse at center, black 40%, transparent 75%);
+        mask-image: radial-gradient(
+            ellipse at center,
+            black 40%,
+            transparent 75%
+        );
     }
     .mask-b-fade {
         mask-image: linear-gradient(to bottom, black 60%, transparent);
@@ -228,96 +247,214 @@
 }
 
 .assistant-prose {
-    inline-size: fit-content;
     max-inline-size: min(100%, 68ch);
-    border: 1px solid color-mix(in oklab, var(--color-border) 65%, transparent);
-    border-radius: 1rem;
-    background: color-mix(in oklab, var(--color-muted) 65%, transparent);
-    padding: 0.65rem 0.95rem;
+    color: color-mix(in oklab, var(--foreground) 94%, var(--background));
     font-size: 1rem;
-    line-height: 1.65;
+    line-height: 1.7;
     overflow-wrap: anywhere;
 }
 
-.assistant-prose > * + * {
+.assistant-prose > * + *,
+.assistant-prose :is(blockquote, li) > * + * {
     margin-block-start: 0.9em;
 }
 
 .assistant-prose :is(h1, h2, h3, h4, h5, h6) {
+    color: var(--foreground);
     font-weight: 650;
     line-height: 1.3;
+    letter-spacing: -0.015em;
 }
 
-.assistant-prose h1 {
-    font-size: 1.4em;
+.assistant-prose :is(h1, h2, h3):not(:first-child) {
+    margin-block-start: 1.5em;
 }
-.assistant-prose h2 {
-    font-size: 1.2em;
+
+.assistant-prose :is(h1, h2, h3, h4, h5, h6) + * {
+    margin-block-start: 0.5em;
 }
+
+.assistant-prose :is(h1, h2) {
+    font-size: 1.25em;
+}
+
 .assistant-prose h3 {
-    font-size: 1.06em;
+    font-size: 1.1em;
 }
 
 .assistant-prose :is(ul, ol) {
     padding-inline-start: 1.5em;
 }
+
 .assistant-prose ul {
-    list-style: disc;
+    list-style-type: disc;
 }
+
+.assistant-prose ul ul {
+    list-style-type: circle;
+}
+
 .assistant-prose ol {
-    list-style: decimal;
+    list-style-type: decimal;
 }
-.assistant-prose li + li {
+
+.assistant-prose li::marker {
+    color: var(--muted-foreground);
+}
+
+.assistant-prose li + li,
+.assistant-prose li > :is(ol, ul):not(:first-child) {
     margin-block-start: 0.35em;
 }
-.assistant-prose li > :is(ol, ul) {
-    margin-block-start: 0.25em;
-}
+
 .assistant-prose .task-list-item {
     list-style: none;
 }
 
+.assistant-prose .task-list-item > input {
+    margin-inline-end: 0.35em;
+}
+
 .assistant-prose a {
     text-decoration: underline;
-    text-underline-offset: 0.18em;
+    text-decoration-color: color-mix(in oklab, currentColor 45%, transparent);
+    text-decoration-thickness: 1px;
+    text-underline-offset: 0.2em;
+}
+
+.assistant-prose a:hover {
+    text-decoration-color: currentColor;
+}
+
+.assistant-prose :is(a, button, [tabindex]):focus-visible {
+    outline: 2px solid var(--muted-foreground);
+    outline-offset: 2px;
 }
 
 .assistant-prose blockquote {
-    border-inline-start: 2px solid var(--color-border);
-    padding-inline-start: 0.85em;
-    color: var(--color-muted-foreground);
+    border-inline-start: 2px solid var(--ring);
+    padding-inline-start: 0.9em;
+    color: var(--muted-foreground);
+}
+
+.assistant-prose strong {
+    color: var(--foreground);
+    font-weight: 650;
+}
+
+.assistant-prose hr {
+    border-color: var(--border-strong);
 }
 
 .assistant-prose code {
-    border-radius: 0.25rem;
-    background: var(--color-background);
-    padding: 0.1em 0.28em;
+    font-family: var(--font-mono);
     font-size: 0.875em;
 }
 
-.assistant-prose pre {
+.assistant-prose :not(pre) > code {
+    border-radius: 0.3em;
+    background: var(--muted);
+    padding: 0.12em 0.32em;
+    box-decoration-break: clone;
+}
+
+.assistant-prose :is(.assistant-code, .assistant-table) {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+}
+
+.assistant-code {
+    background: var(--card);
+}
+
+.assistant-code-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    border-block-end: 1px solid var(--border);
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+    background: color-mix(in oklab, var(--muted) 60%, var(--card));
+    padding: 0.35rem 0.75rem;
+    color: var(--muted-foreground);
+    font-size: 0.8rem;
+}
+
+.assistant-code-bar button {
+    flex: none;
+    border-radius: var(--radius-sm);
+    padding: 0.2em 0.55em;
+    cursor: pointer;
+}
+
+.assistant-code-bar button:hover {
+    background: var(--muted);
+    color: var(--foreground);
+}
+
+.assistant-code pre {
     overflow-x: auto;
-    border-radius: 0.5rem;
-    background: var(--color-background);
-    padding: 0.75rem;
-    line-height: 1.5;
-}
-
-.assistant-prose pre code {
-    padding: 0;
-}
-
-.assistant-prose :is(th, td) {
-    border: 1px solid var(--color-border);
-    padding: 0.35em 0.65em;
-    text-align: start;
+    padding: 0.85rem 1rem;
+    line-height: 1.55;
     overflow-wrap: normal;
 }
 
-.assistant-prose td code {
-    white-space: nowrap;
+.assistant-table table {
+    min-inline-size: 100%;
+    border-collapse: collapse;
+    font-size: 0.925em;
+    font-variant-numeric: tabular-nums;
 }
 
-.assistant-prose th {
-    background: var(--color-background);
+.assistant-table :is(th, td) {
+    padding: 0.55em 0.85em;
+    text-align: start;
+    vertical-align: top;
+    overflow-wrap: normal;
+}
+
+.assistant-table th {
+    background: var(--muted);
+    font-weight: 650;
+}
+
+.assistant-table :is(thead + tbody tr:first-child, tbody tr + tr) {
+    border-block-start: 1px solid var(--border);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .assistant-prose[data-live] > * {
+        animation: assistant-block-in 300ms var(--ease-out) 180ms backwards;
+    }
+
+    .assistant-prose[data-live] > :nth-child(1) {
+        animation-delay: 0ms;
+    }
+
+    .assistant-prose[data-live] > :nth-child(2) {
+        animation-delay: 30ms;
+    }
+
+    .assistant-prose[data-live] > :nth-child(3) {
+        animation-delay: 60ms;
+    }
+
+    .assistant-prose[data-live] > :nth-child(4) {
+        animation-delay: 90ms;
+    }
+
+    .assistant-prose[data-live] > :nth-child(5) {
+        animation-delay: 120ms;
+    }
+
+    .assistant-prose[data-live] > :nth-child(6) {
+        animation-delay: 150ms;
+    }
+}
+
+@keyframes assistant-block-in {
+    from {
+        opacity: 0;
+        transform: translateY(5px);
+    }
 }
