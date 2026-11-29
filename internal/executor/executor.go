@@ -84,9 +84,9 @@ type Runner struct {
 	Recall func(ctx context.Context, runID, query string) (string, error)
 	// YieldResearch moves an interactive run to the background lane.
 	YieldResearch func(context.Context, string) (bool, error)
-	// Events persists a run's events (run_events) so the UI can stream them.
+	// Events persists a run's events so the UI can stream them.
 	// Activity side, like Model. nil: events aren't persisted (tests).
-	Events func(ctx context.Context, runID string, seq int, e agent.Event) error
+	Events func(ctx context.Context, runID, title string, seq int, e agent.Event) error
 	// Ledger runs a Write call at most once per key (run ID + step): if key
 	// already has a recorded output it returns that without calling run.
 	// Activity side. The journal can't give this guarantee: an activity can
@@ -156,6 +156,7 @@ type eventInput struct {
 	RunID string      `json:"run_id"`
 	Seq   int         `json:"seq"`
 	Event agent.Event `json:"event"`
+	Title string      `json:"title,omitempty"`
 }
 
 type toolInput struct {
@@ -220,7 +221,7 @@ func (r *Runner) Activities() map[string]kernel.ActivityFunc {
 			if r.Events == nil {
 				return struct{}{}, nil
 			}
-			return struct{}{}, r.Events(ctx, in.RunID, in.Seq, in.Event)
+			return struct{}{}, r.Events(ctx, in.RunID, in.Title, in.Seq, in.Event)
 		}),
 	}
 	if r.Recall != nil {
@@ -260,10 +261,10 @@ type Input struct {
 	// Progress is the dispatcher's snapshot of this chat's unfinished runs.
 	// It travels in the input, so replay sees the same view.
 	Progress string `json:"progress,omitempty"`
-	// Subagent marks a child run started by research: it has no user to ask
-	// or approve, its events aren't streamed (the parent reports its result),
-	// and it can't start research of its own.
-	Subagent bool `json:"subagent,omitempty"`
+	// Subagent marks a child run with no user approvals or research of its own.
+	Subagent     bool   `json:"subagent,omitempty"`
+	Title        string `json:"title,omitempty"`
+	StreamEvents bool   `json:"stream_events,omitempty"`
 }
 
 // Workflow adapts Run to a kernel's registered-workflow shape: JSON Input in,
@@ -342,12 +343,12 @@ func (r *Runner) Run(c kernel.Ctx, in Input) (agent.State, error) {
 		}
 		s = next
 		seq++
-		if r.Events == nil || in.Subagent {
+		if r.Events == nil || (in.Subagent && !in.StreamEvents) {
 			return nil
 		}
 		// ponytail: a failed append (Postgres down past the retries) fails the
 		// workflow; the stream reports it as a run that ended without a reply.
-		_, err = kernel.Call(c, fmt.Sprintf("event/%d", seq-1), eventActivity, eventInput{RunID: c.RunID(), Seq: seq - 1, Event: e})
+		_, err = kernel.Call(c, fmt.Sprintf("event/%d", seq-1), eventActivity, eventInput{RunID: c.RunID(), Seq: seq - 1, Event: e, Title: in.Title})
 		return err
 	}
 	if err := apply(agent.Event{Kind: agent.UserMessage, Text: in.Prompt}); err != nil {
@@ -788,7 +789,10 @@ func (r *Runner) research(c kernel.Ctx, call agent.ToolCall, catalog *skills.Cat
 	}
 	ordered := orchestrator || r.WorkflowType == ScheduledWorkflowV2
 	spawn := func(i int) (kernel.Future, error) {
-		input, _ := json.Marshal(Input{Prompt: args.Tasks[i].Prompt + subagentNote, Subagent: true, Skills: catalog})
+		// Temporal replay uses the recorded input for already-started children,
+		// so older children still have StreamEvents false.
+		input, _ := json.Marshal(Input{Prompt: args.Tasks[i].Prompt + subagentNote, Subagent: true, Skills: catalog,
+			Title: args.Tasks[i].Title, StreamEvents: true})
 		return c.Spawn(workflowName, input)
 	}
 	futures := make([]kernel.Future, len(args.Tasks))

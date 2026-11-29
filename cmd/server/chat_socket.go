@@ -40,6 +40,8 @@ type runFrame struct {
 	RunID              string          `json:"run_id,omitempty"`
 	RequestID          string          `json:"request_id,omitempty"`
 	ConversationID     string          `json:"conversation_id,omitempty"`
+	ChildID            string          `json:"child_id,omitempty"`
+	Title              *string         `json:"title,omitempty"`
 	Seq                int             `json:"seq"`
 	Event              *publicRunEvent `json:"event,omitempty"`
 	Lifecycle          *runLifecycle   `json:"lifecycle,omitempty"`

@@ -324,6 +324,8 @@ func (s *server) runEvents(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprintf(w, "event: error\ndata: %s\n\n", data)
 		case "ping":
 			fmt.Fprint(w, ": ping\n\n")
+		case "child_event":
+			return nil // child frames are part of the WebSocket protocol
 		}
 		return rc.Flush()
 	})
@@ -342,6 +344,9 @@ func (s *server) followRun(ctx context.Context, id string, after int, send func(
 
 	st := agent.Start(nil)
 	next := 0
+	var display eventDisplay
+	childSeq := map[string]int{}
+	childDisplay := map[string]*eventDisplay{}
 	checkRun := false
 	var previous runLifecycle
 	var lastEventAt time.Time
@@ -403,6 +408,7 @@ func (s *server) followRun(ctx context.Context, id string, after int, send func(
 			}
 			lastEventAt = createdAt
 			next++
+			e = display.event(e, false)
 			if seq > after {
 				frame := runFrame{Type: "event", RunID: id, Seq: seq, Event: &publicRunEvent{e, message}}
 				if st.Status == agent.Done || st.Status == agent.Stopped {
@@ -418,6 +424,38 @@ func (s *server) followRun(ctx context.Context, id string, after int, send func(
 		rows.Close()
 		if err := rows.Err(); err != nil {
 			log.Printf("run %s: scanning events: %v", id, err)
+			return
+		}
+
+		rows, err = s.db.Query(ctx, `SELECT child_id, title, seq, event
+			FROM run_child_events WHERE root_run_id = $1
+			AND seq > COALESCE(($2::jsonb ->> child_id)::int, -1)
+			ORDER BY child_id, seq`, id, childSeq)
+		if err != nil {
+			log.Printf("run %s: reading child events: %v", id, err)
+			return
+		}
+		for rows.Next() {
+			var child, title string
+			var seq int
+			var e agent.Event
+			if err := rows.Scan(&child, &title, &seq, &e); err != nil {
+				rows.Close()
+				log.Printf("run %s: scanning child event: %v", id, err)
+				return
+			}
+			if childDisplay[child] == nil {
+				childDisplay[child] = &eventDisplay{}
+			}
+			e = childDisplay[child].event(e, false)
+			if err := send(runFrame{Type: "child_event", RunID: id, ChildID: child, Title: &title, Seq: seq, Event: &publicRunEvent{Event: e}}); err != nil {
+				rows.Close()
+				return
+			}
+			childSeq[child] = seq
+		}
+		if err := rows.Err(); err != nil {
+			log.Printf("run %s: reading child events: %v", id, err)
 			return
 		}
 

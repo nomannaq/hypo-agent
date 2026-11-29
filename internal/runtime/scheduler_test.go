@@ -64,6 +64,64 @@ func runtimeTestDB(t *testing.T, migrations ...string) *pgxpool.Pool {
 	return pool
 }
 
+func TestAppendStreamEventRoutesChildToRoot(t *testing.T) {
+	pool := runtimeTestDB(t, "20261122020000_run_child_events.sql")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if _, err := pool.Exec(ctx, `INSERT INTO users (id, name, email, password_hash) VALUES (1, 'One', 'one@test', '-');
+		INSERT INTO agent_runs (id, user_id, prompt, status) VALUES ('stream-root', 1, 'Investigate', 'running')`); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Release()
+	if _, err := listener.Exec(ctx, "LISTEN run_events"); err != nil {
+		t.Fatal(err)
+	}
+
+	s := Scheduler{DB: pool}
+	const child = "stream-root/2/0"
+	event := agent.Event{Kind: agent.ModelReply, Text: "Child findings"}
+	if err := s.AppendStreamEvent(ctx, child, "Evidence", 3, event); err != nil {
+		t.Fatal(err)
+	}
+	event.Text = "Retry must not replace the result"
+	if err := s.AppendStreamEvent(ctx, child, "Retry", 3, event); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, "SELECT pg_notify('run_events', 'stream-test-marker')"); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"stream-root", "stream-test-marker"} {
+		for {
+			n, err := listener.Conn().WaitForNotification(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.HasPrefix(n.Payload, "stream-") {
+				continue
+			}
+			if n.Payload != want {
+				t.Fatalf("notification = %q, want %q", n.Payload, want)
+			}
+			break
+		}
+	}
+	var root, title, result, status string
+	var count, topCount int
+	if err := pool.QueryRow(ctx, `SELECT root_run_id, title, event->>'text', status,
+		(SELECT count(*) FROM run_child_events), (SELECT count(*) FROM run_events)
+		FROM run_child_events c JOIN agent_runs r ON r.id = c.root_run_id WHERE c.child_id = $1 AND c.seq = 3`, child).
+		Scan(&root, &title, &result, &status, &count, &topCount); err != nil {
+		t.Fatal(err)
+	}
+	if root != "stream-root" || title != "Evidence" || result != "Child findings" || status != "running" || count != 1 || topCount != 0 {
+		t.Fatalf("root=%q title=%q text=%q status=%q child events=%d top-level events=%d", root, title, result, status, count, topCount)
+	}
+}
+
 func TestSchedulerPostgres(t *testing.T) {
 	ctx := t.Context()
 	pool := runtimeTestDB(t)

@@ -106,7 +106,7 @@ func main() {
 		Model:  modelClient,
 		System: executor.SystemPrompt,
 		Tools:  registry,
-		Events: (runtime.Scheduler{DB: db}).AppendEvent,
+		Events: (runtime.Scheduler{DB: db}).AppendStreamEvent,
 		Ledger: func(ctx context.Context, key string, run func() (string, error)) (string, error) {
 			var out string
 			err := db.QueryRow(ctx, `SELECT output FROM tool_ledger WHERE key = $1`, key).Scan(&out)

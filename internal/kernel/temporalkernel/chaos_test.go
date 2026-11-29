@@ -149,7 +149,7 @@ func TestApprovalSignalOnTemporal(t *testing.T) {
 			toolCalls.Add(1)
 			return "ok", nil
 		})},
-		Events: func(_ context.Context, _ string, seq int, e agent.Event) error {
+		Events: func(_ context.Context, _, _ string, seq int, e agent.Event) error {
 			if e.Kind == agent.ApprovalRequested {
 				select {
 				case requested <- seq:

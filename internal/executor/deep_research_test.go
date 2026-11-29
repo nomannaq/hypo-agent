@@ -33,6 +33,7 @@ func TestDeepResearchRecoversBlankWriting(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var browses, writes, retries, openers atomic.Int32
+			var childReads atomic.Int32
 			var first agent.Event
 			var draftSize, reportSize int
 			var notices []string
@@ -88,7 +89,16 @@ func TestDeepResearchRecoversBlankWriting(t *testing.T) {
 				browses.Add(1)
 				return "# Measurement study\n" + source + "\n\nData collected.", nil
 			})
-			r := &Runner{Model: m, Tools: tool.Registry{browser}, Events: func(_ context.Context, _ string, seq int, e agent.Event) error {
+			r := &Runner{Model: m, Tools: tool.Registry{browser}, Events: func(_ context.Context, id, title string, seq int, e agent.Event) error {
+				if id != "deep" {
+					if !strings.HasPrefix(id, "deep/") || title == "" {
+						t.Errorf("child event for %q has title %q", id, title)
+					}
+					if e.Kind == agent.ToolResult && e.CallID == "open" {
+						childReads.Add(1)
+					}
+					return nil
+				}
 				if seq == 1 {
 					first = e
 				}
@@ -129,6 +139,9 @@ func TestDeepResearchRecoversBlankWriting(t *testing.T) {
 			}
 			if browses.Load() != 6 || writes.Load() != 2 || retries.Load() != 2 {
 				t.Fatalf("completed work repeated: browse=%d write=%d retry=%d", browses.Load(), writes.Load(), retries.Load())
+			}
+			if childReads.Load() != browses.Load() {
+				t.Fatalf("recorded %d child reads for %d browse calls", childReads.Load(), browses.Load())
 			}
 			// The opener is the run's first reply, called once across replays.
 			wantOpener := tc.workflow == DeepResearchWorkflowV4
