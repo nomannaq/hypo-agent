@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -80,7 +82,7 @@ func TestWebSearch(t *testing.T) {
 }
 
 func TestBrowseRejectsNonWebURLs(t *testing.T) {
-	b := Browse("http://127.0.0.1:1", "t") // never reached
+	b := Browse("http://127.0.0.1:1", "t", Searcher{}) // never reached
 	for _, u := range []string{"file:///etc/passwd", "javascript:alert(1)", "ftp://x.org", "example.com", ""} {
 		if _, err := b.Run(t.Context(), json.RawMessage(`{"url":"`+u+`"}`)); err == nil || !strings.Contains(err.Error(), "http or https") {
 			t.Errorf("%q: err = %v", u, err)
@@ -105,72 +107,112 @@ func TestBrowserSessionNeedsARunAndAPage(t *testing.T) {
 }
 
 func TestWebSearchFallsBackAndCaches(t *testing.T) {
-	var braveCalls int
-	brave := func(status, n int) *httptest.Server {
+	var tavilyCalls atomic.Int32
+	tavily := func(status, n int) *httptest.Server {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			braveCalls++
-			if r.Header.Get("X-Subscription-Token") != "key" || r.URL.Query().Get("q") == "" {
-				http.Error(w, "unauthorized", http.StatusUnauthorized)
+			tavilyCalls.Add(1)
+			var in struct {
+				Query       string `json:"query"`
+				MaxResults  int    `json:"max_results"`
+				SearchDepth string `json:"search_depth"`
+			}
+			if r.Header.Get("Authorization") != "Bearer test-token" {
+				t.Error("missing or incorrect Authorization header")
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			if r.Method != http.MethodPost || r.URL.Path != "/search" ||
+				r.Header.Get("Content-Type") != "application/json" ||
+				json.NewDecoder(r.Body).Decode(&in) != nil || in.Query == "" ||
+				in.MaxResults != 5 || in.SearchDepth != "basic" {
+				t.Error("incorrect Tavily search request")
+				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
 			if status != http.StatusOK {
-				http.Error(w, "limited", status)
+				w.WriteHeader(status)
 				return
 			}
-			var res []map[string]string
+			var res []result
 			for i := range n {
-				res = append(res, map[string]string{"title": fmt.Sprintf("B%d", i+1), "url": fmt.Sprintf("https://b.com/%d", i+1), "description": "<strong>brave</strong> hit"})
+				res = append(res, result{fmt.Sprintf("Tavily %d", i+1), fmt.Sprintf("https://example.com/%d", i+1), "Tavily hit"})
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"web": map[string]any{"results": res}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"results": res})
 		}))
 		t.Cleanup(srv.Close)
 		return srv
 	}
 	run := func(s Searcher, query string) (string, error) {
-		return WebSearch(s).Run(t.Context(), json.RawMessage(`{"query":`+fmt.Sprintf("%q", query)+`}`))
+		args, _ := json.Marshal(map[string]string{"query": query})
+		return WebSearch(s).Run(t.Context(), args)
 	}
 
-	// Brave answers first when a key is set; its markup is stripped.
-	if out, err := run(Searcher{SearXNG: searxng(t, 3).URL, BraveKey: "key", BraveURL: brave(200, 2).URL}, "q"); err != nil ||
-		!strings.HasPrefix(out, "1. B1\n   https://b.com/1\n   brave hit") {
-		t.Fatalf("brave = %q, %v", out, err)
-	}
-	// A rate-limited or empty Brave falls back to SearXNG.
-	for _, b := range []*httptest.Server{brave(http.StatusTooManyRequests, 0), brave(200, 0)} {
-		if out, err := run(Searcher{SearXNG: searxng(t, 3).URL, BraveKey: "key", BraveURL: b.URL}, "q"); err != nil || !strings.HasPrefix(out, "1. T1") {
-			t.Fatalf("fallback = %q, %v", out, err)
+	s := Searcher{TavilyKey: "test-token"}
+	t.Run("Tavily first", func(t *testing.T) {
+		unused := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			t.Error("called SearXNG after a successful Tavily search")
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		defer unused.Close()
+		s.SearXNG, s.TavilyURL = unused.URL, tavily(http.StatusOK, 1).URL
+		out, err := run(s, "q")
+		if want := "1. Tavily 1\n   https://example.com/1\n   Tavily hit"; out != want || err != nil {
+			t.Fatalf("Tavily = %q, %v", out, err)
 		}
+	})
+	for _, test := range []struct {
+		name   string
+		status int
+	}{{"Tavily error", http.StatusTooManyRequests}, {"Tavily empty", http.StatusOK}} {
+		t.Run(test.name, func(t *testing.T) {
+			s.SearXNG, s.TavilyURL = searxng(t, 3).URL, tavily(test.status, 0).URL
+			if out, err := run(s, "q"); err != nil || !strings.HasPrefix(out, "1. T1") {
+				t.Fatalf("fallback = %q, %v", out, err)
+			}
+		})
 	}
-	// Both empty is "no results"; one failing reports the failure.
-	if out, err := run(Searcher{SearXNG: searxng(t, 0).URL, BraveKey: "key", BraveURL: brave(200, 0).URL}, "q"); err != nil || !strings.HasPrefix(out, "No results") {
+
+	s.SearXNG, s.TavilyURL = searxng(t, 0).URL, tavily(http.StatusOK, 0).URL
+	if out, err := run(s, "q"); err != nil || out != `No results for "q".` {
 		t.Fatalf("both empty = %q, %v", out, err)
 	}
-	if _, err := run(Searcher{SearXNG: searxng(t, 0).URL, BraveKey: "key", BraveURL: brave(http.StatusTooManyRequests, 0).URL}, "q"); err == nil || !strings.Contains(err.Error(), "429") {
-		t.Fatalf("a failed backend must be reported: %v", err)
+	s.TavilyURL = tavily(http.StatusTooManyRequests, 0).URL
+	if _, err := run(s, "q"); err == nil || !strings.Contains(err.Error(), "tavily: HTTP 429") {
+		t.Fatalf("Tavily failure = %v", err)
+	}
+	unavailable := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer unavailable.Close()
+	s.SearXNG, s.TavilyURL = unavailable.URL, tavily(http.StatusOK, 0).URL
+	if _, err := run(s, "q"); err == nil || !strings.Contains(err.Error(), "searxng: 503") {
+		t.Fatalf("SearXNG failure = %v", err)
 	}
 
-	// The cache keys on the normalized query and never stores empty answers.
 	cache := map[string]string{}
 	var keys []string
-	s := Searcher{SearXNG: searxng(t, 3).URL, BraveKey: "key", BraveURL: brave(200, 2).URL,
-		Cache: func(_ context.Context, key string, fetch func() (string, error)) (string, error) {
-			keys = append(keys, key)
-			if out, ok := cache[key]; ok {
-				return out, nil
-			}
-			out, err := fetch()
-			if err == nil {
-				cache[key] = out
-			}
-			return out, err
-		}}
-	braveCalls = 0
-	first, _ := run(s, "CDP  ROI")
-	second, _ := run(s, " cdp roi ")
-	if first != second || braveCalls != 1 || keys[0] != "5|cdp roi" || keys[1] != keys[0] {
-		t.Fatalf("cache: calls=%d keys=%q", braveCalls, keys)
+	s.TavilyURL = tavily(http.StatusOK, 2).URL
+	s.Cache = func(_ context.Context, key string, fetch func() (string, error)) (string, error) {
+		keys = append(keys, key)
+		if out, ok := cache[key]; ok {
+			return out, nil
+		}
+		out, err := fetch()
+		if err == nil {
+			cache[key] = out
+		}
+		return out, err
 	}
-	s.SearXNG, s.BraveURL = searxng(t, 0).URL, brave(200, 0).URL
+	tavilyCalls.Store(0)
+	first, err := run(s, "CDP  ROI")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := run(s, " cdp roi ")
+	if err != nil || first != second || tavilyCalls.Load() != 1 || !slices.Equal(keys, []string{"5|cdp roi", "5|cdp roi"}) {
+		t.Fatalf("cache: calls=%d keys=%q error=%v", tavilyCalls.Load(), keys, err)
+	}
+	s.SearXNG, s.TavilyURL = searxng(t, 0).URL, tavily(http.StatusOK, 0).URL
 	if out, _ := run(s, "nothing"); !strings.HasPrefix(out, "No results") || len(cache) != 1 {
 		t.Fatalf("empty answer cached: %q, %v", out, cache)
 	}

@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/net/websocket"
 )
@@ -24,7 +25,7 @@ import (
 // can't reach the database or Temporal next to it.
 
 // Browse returns the browse tool: the rendered page as Markdown.
-func Browse(cdpURL, token string) Tool {
+func Browse(cdpURL, token string, s Searcher) Tool {
 	return Typed("browse",
 		"Read a web page: open it in a fresh headless browser (JavaScript runs) and return its content as Markdown. Use it to read pages found with web_search. To click, type or follow a multi-step flow, use browser_open and the other browser_* tools instead.",
 		`{"type":"object","properties":{"url":{"type":"string","description":"An http or https URL"}},"required":["url"]}`,
@@ -34,16 +35,93 @@ func Browse(cdpURL, token string) Tool {
 			if err := checkURL(in.URL); err != nil {
 				return "", err
 			}
-			p, err := newPage(ctx, cdpURL, token)
-			if err != nil {
-				return "", err
-			}
-			defer p.close()
-			if err := p.navigate(in.URL); err != nil {
-				return "", err
-			}
-			return p.markdown()
+			return browse(ctx, in.URL, s, func(ctx context.Context) (renderedPage, error) {
+				p, err := newPage(ctx, cdpURL, token)
+				if err != nil {
+					return renderedPage{}, err
+				}
+				defer p.close()
+				if err := p.navigate(in.URL); err != nil {
+					return renderedPage{}, err
+				}
+				return p.renderMarkdown()
+			})
 		})
+}
+
+type renderedPage struct{ Title, URL, Body string }
+
+func browse(ctx context.Context, rawURL string, s Searcher, render func(context.Context) (renderedPage, error)) (string, error) {
+	browserCtx := ctx
+	if s.TavilyKey != "" {
+		// Leave time for extraction if the browser stalls.
+		var cancel context.CancelFunc
+		browserCtx, cancel = context.WithTimeout(ctx, 45*time.Second)
+		defer cancel()
+	}
+	page, err := render(browserCtx)
+	if s.TavilyKey != "" {
+		var fallback bool
+		fallback, err = extractFallback(rawURL, page, err)
+		if fallback {
+			if out, extractErr := s.extract(ctx, rawURL); extractErr == nil {
+				// Keep the browser's title only when the page itself loaded (a
+				// PDF); a challenge page's title ("Just a moment…") would mislabel
+				// the extracted source.
+				if title := oneLineTitle(page.Title); title != "" && err == nil {
+					_, rest, _ := strings.Cut(out, "\n")
+					out = "# " + title + "\n" + rest
+				}
+				return out, nil
+			}
+		}
+	}
+	if err != nil {
+		return "", err
+	}
+	return formatBrowse(page.Title, page.URL, page.Body), nil
+}
+
+// extractFallback preserves the browser error, or supplies one for an unusable
+// rendered page. A readable PDF can still be used if extraction fails.
+func extractFallback(requestedURL string, page renderedPage, readErr error) (bool, error) {
+	if readErr != nil {
+		return true, readErr
+	}
+	if err := unreadablePage(page); err != nil {
+		return true, err
+	}
+	for _, rawURL := range []string{requestedURL, page.URL} {
+		if u, err := url.Parse(rawURL); err == nil && strings.HasSuffix(strings.ToLower(u.Path), ".pdf") {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func unreadablePage(page renderedPage) error {
+	// ponytail: recognize common interstitial headings and short bodies.
+	// Add provider-specific markers here if more challenge pages recur.
+	title := strings.ToLower(strings.TrimSpace(page.Title))
+	body := strings.TrimSpace(page.Body)
+	for _, marker := range []string{"just a moment", "attention required", "verify you are human", "access denied", "captcha"} {
+		if strings.HasPrefix(title, marker) ||
+			(len(body) <= 512 && strings.HasPrefix(strings.TrimLeft(strings.ToLower(body), "# "), marker)) {
+			return errors.New("browser encountered a challenge or access denial")
+		}
+	}
+	if utf8.RuneCountInString(body) < 32 {
+		return errors.New("browser returned a near-empty page")
+	}
+	return nil
+}
+
+func oneLineTitle(title string) string {
+	return strings.Join(strings.Fields(title), " ")
+}
+
+func formatBrowse(title, rawURL, body string) string {
+	return fmt.Sprintf("# %s\n%s\n\n%s", oneLineTitle(title), rawURL, strings.TrimSpace(body))
 }
 
 // page is one tab in its own browser context.
@@ -185,17 +263,27 @@ func (p *page) where() string {
 
 // markdown returns the page as "# title\nURL\n\nMarkdown".
 func (p *page) markdown() (string, error) {
-	var meta struct{ Title, URL string }
-	if err := p.eval(`({Title: document.title, URL: location.href})`, &meta); err != nil {
+	page, err := p.renderMarkdown()
+	if err != nil {
 		return "", err
+	}
+	return fmt.Sprintf("# %s\n%s\n\n%s", page.Title, page.URL, strings.TrimSpace(page.Body)), nil
+}
+
+// renderMarkdown retains metadata if the Markdown read fails.
+func (p *page) renderMarkdown() (renderedPage, error) {
+	var meta renderedPage
+	if err := p.eval(`({Title: document.title, URL: location.href})`, &meta); err != nil {
+		return meta, err
 	}
 	var md struct {
 		Markdown string `json:"markdown"`
 	}
 	if err := p.c.call(p.session, "LP.getMarkdown", nil, &md); err != nil {
-		return "", err
+		return meta, err
 	}
-	return fmt.Sprintf("# %s\n%s\n\n%s", meta.Title, meta.URL, strings.TrimSpace(md.Markdown)), nil
+	meta.Body = md.Markdown
+	return meta, nil
 }
 
 // cdp is a minimal, single-goroutine CDP client: call sends a command and
