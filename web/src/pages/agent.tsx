@@ -1,5 +1,5 @@
 import { Head, router } from '@inertiajs/react';
-import { Table2, Telescope } from 'lucide-react';
+import { MessageSquare, Table2, Telescope } from 'lucide-react';
 import {
     motion,
     type MotionValue,
@@ -34,6 +34,13 @@ import { QuestionCard } from '@/components/question-card';
 import { MessageScroller } from '@/components/agents/message-scroller';
 import { PromptInput } from '@/components/agents/prompt-input';
 import { VoiceOrb } from '@/components/agents/voice-orb';
+import {
+    Select,
+    SelectContent,
+    SelectItem,
+    SelectTrigger,
+    SelectValue,
+} from '@/components/ui/select';
 import { AgentAvatar } from '@/components/agent-avatar';
 import { ComposerGlow } from '@/components/composer-glow';
 import { SPRING_LAYOUT } from '@/lib/ease';
@@ -283,10 +290,28 @@ type ChatFrame =
     | { type: 'error'; run_id: string; error?: string; finished_at?: string }
     | { type: 'ping' | 'pong' };
 
-const modePillClass =
-    'inline-flex h-8 items-center gap-1.5 rounded-full border border-transparent px-2.5 text-xs font-medium text-muted-foreground hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 aria-pressed:border-primary/25 aria-pressed:bg-primary/10 aria-pressed:text-primary';
+const runModes = [
+    {
+        value: 'chat',
+        label: 'Chat',
+        icon: MessageSquare,
+        color: 'text-muted-foreground',
+    },
+    {
+        value: 'research',
+        label: 'Deep research',
+        icon: Telescope,
+        color: 'text-cyan-700 dark:text-cyan-400',
+    },
+    {
+        value: 'enrichment',
+        label: 'Enrichment',
+        icon: Table2,
+        color: 'text-violet-700 dark:text-violet-400',
+    },
+] as const;
 
-type RunMode = 'chat' | 'research' | 'enrichment';
+type RunMode = (typeof runModes)[number]['value'];
 
 type QueuedPrompt = {
     replyId: number;
@@ -1245,39 +1270,52 @@ function Chat({
                         }}
                         leadingAction={
                             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
-                                <button
-                                    type="button"
-                                    aria-pressed={deepResearch}
+                                <Select
+                                    value={mode}
                                     disabled={changingChat}
-                                    onClick={() =>
-                                        setMode(
-                                            deepResearch ? 'chat' : 'research',
-                                        )
-                                    }
-                                    title="Search multiple sources and review the evidence before answering"
-                                    className={modePillClass}
+                                    onValueChange={(value) => {
+                                        const option = runModes.find(
+                                            (item) => item.value === value,
+                                        );
+                                        if (option) setMode(option.value);
+                                    }}
                                 >
-                                    <Telescope
-                                        aria-hidden="true"
-                                        className="size-3.5"
-                                    />
-                                    Deep research
-                                </button>
-                                <button
-                                    type="button"
-                                    aria-pressed={enrichment}
-                                    disabled={changingChat}
-                                    onClick={() =>
-                                        setMode(
-                                            enrichment ? 'chat' : 'enrichment',
-                                        )
-                                    }
-                                    title="Fill blank CSV cells with sourced web research"
-                                    className={modePillClass}
-                                >
-                                    <Table2 aria-hidden className="size-3.5" />
-                                    Enrichment
-                                </button>
+                                    <SelectTrigger
+                                        aria-label="Response mode"
+                                        size="sm"
+                                        className="rounded-full border-transparent px-2.5 text-xs font-medium shadow-none hover:bg-muted dark:bg-transparent dark:hover:bg-muted"
+                                    >
+                                        <SelectValue />
+                                    </SelectTrigger>
+                                    <SelectContent
+                                        side="top"
+                                        align="start"
+                                        sideOffset={8}
+                                        avoidCollisions
+                                        className="min-w-40 rounded-xl motion-reduce:animate-none"
+                                    >
+                                        {runModes.map(
+                                            ({
+                                                value,
+                                                label,
+                                                icon: Icon,
+                                                color,
+                                            }) => (
+                                                <SelectItem
+                                                    key={value}
+                                                    value={value}
+                                                    textValue={label}
+                                                >
+                                                    <Icon
+                                                        aria-hidden
+                                                        className={`size-3.5 ${color}`}
+                                                    />
+                                                    {label}
+                                                </SelectItem>
+                                            ),
+                                        )}
+                                    </SelectContent>
+                                </Select>
                                 {latestUsage && (
                                     <ContextMeter
                                         limit={CONTEXT_LIMIT}
