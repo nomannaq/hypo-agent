@@ -1,10 +1,9 @@
 import { router, usePage } from '@inertiajs/react';
-import { CalendarClock, LogOut, Plus, Settings, Sparkles } from 'lucide-react';
+import { CalendarClock, LogOut, PanelLeft, Plus, Settings } from 'lucide-react';
 import type { ReactNode } from 'react';
-import { AISidebar } from '@/components/agents/ai-sidebar';
-import type { SidebarResource } from '@/components/agents/ai-sidebar';
 import { ChatApp } from '@/components/agents/chat-app';
 import AppLogo from '@/components/app-logo';
+import ChatActions from '@/components/chat-actions';
 import {
     AnimatedSidebar,
     AnimatedSidebarContent,
@@ -22,9 +21,8 @@ import { agent, agentChat, logout, newAgentChat, schedules } from '@/routes';
 import { edit as editProfile } from '@/routes/profile';
 import type { BreadcrumbItem } from '@/types';
 
-const RESOURCES: SidebarResource[] = [
-    { id: 'hypotheses', label: 'Hypotheses', kind: 'project', children: [] },
-];
+const chatTitle = (title: string) =>
+    title.trim().replace(/^#{1,6}\s+/, '') || 'Untitled chat';
 
 export default function AgentLayout({
     breadcrumbs = [],
@@ -33,27 +31,40 @@ export default function AgentLayout({
     breadcrumbs?: BreadcrumbItem[];
     children: ReactNode;
 }) {
-    const { auth, name, conversations, conversationID } = usePage<{
+    const { url, props } = usePage<{
         conversations?: { id: string; title: string }[];
         conversationID?: string;
-    }>().props;
-    const { url } = usePage();
-    const title = breadcrumbs.at(-1)?.title ?? name;
+    }>();
+    const { name, conversations, conversationID } = props;
+    const selected = conversations?.find((chat) => chat.id === conversationID);
+    const inSettings = url.startsWith('/settings');
+    const inSchedules = url.startsWith(schedules.url());
+    const title = selected
+        ? chatTitle(selected.title)
+        : breadcrumbs.at(-1)?.title;
 
     return (
-        <ChatApp className="h-svh rounded-none border-0">
-            <AnimatedSidebar ariaLabel="Workspace">
-                <AnimatedSidebarHeader>
-                    <div className="flex items-center gap-2 px-2 py-1.5">
-                        <AppLogo />
-                    </div>
+        <ChatApp sidebarWidth="15.5rem" className="h-svh rounded-none border-0">
+            <AnimatedSidebar
+                ariaLabel="Workspace"
+                panelClassName="bg-sidebar border-border/60"
+            >
+                <AnimatedSidebarHeader className="px-3 py-2">
+                    <AnimatedSidebarMenuButton
+                        icon={<AppLogo />}
+                        onSelect={() => router.visit(agent().url)}
+                        className="rounded-md px-2 font-semibold text-foreground"
+                    >
+                        {name}
+                    </AnimatedSidebarMenuButton>
                 </AnimatedSidebarHeader>
-                <AnimatedSidebarContent>
+                <AnimatedSidebarContent className="gap-3 py-0 [&_[aria-current=page]>span:first-child]:rounded-md [&_svg]:size-4">
                     <AnimatedSidebarGroup>
                         <AnimatedSidebarMenu>
                             <AnimatedSidebarMenuItem>
                                 <AnimatedSidebarMenuButton
                                     icon={<Plus />}
+                                    className="rounded-md text-foreground"
                                     onSelect={() =>
                                         router.visit(newAgentChat())
                                     }
@@ -63,17 +74,9 @@ export default function AgentLayout({
                             </AnimatedSidebarMenuItem>
                             <AnimatedSidebarMenuItem>
                                 <AnimatedSidebarMenuButton
-                                    icon={<Sparkles />}
-                                    isActive={url.startsWith(agent().url)}
-                                    onSelect={() => router.visit(agent().url)}
-                                >
-                                    Agent
-                                </AnimatedSidebarMenuButton>
-                            </AnimatedSidebarMenuItem>
-                            <AnimatedSidebarMenuItem>
-                                <AnimatedSidebarMenuButton
                                     icon={<CalendarClock />}
-                                    isActive={url.startsWith(schedules.url())}
+                                    isActive={inSchedules}
+                                    className="rounded-md"
                                     onSelect={() =>
                                         router.visit(schedules.url())
                                     }
@@ -84,9 +87,9 @@ export default function AgentLayout({
                         </AnimatedSidebarMenu>
                     </AnimatedSidebarGroup>
                     {!!conversations?.length && (
-                        <AnimatedSidebarGroup>
-                            <AnimatedSidebarGroupLabel>
-                                Chats
+                        <AnimatedSidebarGroup className="group-data-[state=collapsed]/sidebar:hidden">
+                            <AnimatedSidebarGroupLabel className="mb-1 h-auto px-3 py-1 text-xs tracking-normal normal-case">
+                                Recent chats
                             </AnimatedSidebarGroupLabel>
                             <AnimatedSidebarMenu>
                                 {conversations.map((chat) => (
@@ -95,43 +98,42 @@ export default function AgentLayout({
                                             isActive={
                                                 conversationID === chat.id
                                             }
+                                            className="min-h-8 rounded-md pr-9 font-normal"
                                             onSelect={() =>
                                                 router.visit(agentChat(chat.id))
                                             }
                                         >
-                                            <span className="truncate">
-                                                {chat.title}
-                                            </span>
+                                            {chatTitle(chat.title)}
                                         </AnimatedSidebarMenuButton>
+                                        <ChatActions
+                                            id={chat.id}
+                                            title={chatTitle(chat.title)}
+                                            selected={
+                                                conversationID === chat.id
+                                            }
+                                        />
                                     </AnimatedSidebarMenuItem>
                                 ))}
                             </AnimatedSidebarMenu>
                         </AnimatedSidebarGroup>
                     )}
-                    <AnimatedSidebarGroup>
-                        <AnimatedSidebarGroupLabel>
-                            Projects
-                        </AnimatedSidebarGroupLabel>
-                        <AISidebar
-                            defaultItems={RESOURCES}
-                            ariaLabel="Projects"
-                        />
-                    </AnimatedSidebarGroup>
                 </AnimatedSidebarContent>
-                <AnimatedSidebarFooter>
+                <AnimatedSidebarFooter className="border-border/60 [&_[aria-current=page]>span:first-child]:rounded-md [&_svg]:size-4">
                     <AnimatedSidebarMenu>
                         <AnimatedSidebarMenuItem>
                             <AnimatedSidebarMenuButton
                                 icon={<Settings />}
-                                isActive={url.startsWith('/settings')}
+                                isActive={inSettings}
+                                className="rounded-md"
                                 onSelect={() => router.visit(editProfile().url)}
                             >
-                                {auth.user?.name ?? 'Settings'}
+                                Settings
                             </AnimatedSidebarMenuButton>
                         </AnimatedSidebarMenuItem>
                         <AnimatedSidebarMenuItem>
                             <AnimatedSidebarMenuButton
                                 icon={<LogOut />}
+                                className="rounded-md"
                                 onSelect={() => router.post(logout().url)}
                             >
                                 Log out
@@ -140,10 +142,19 @@ export default function AgentLayout({
                     </AnimatedSidebarMenu>
                 </AnimatedSidebarFooter>
             </AnimatedSidebar>
-            <AnimatedSidebarInset className="flex min-h-0 flex-col">
+            <AnimatedSidebarInset className="min-h-0">
                 <header className="flex h-12 shrink-0 items-center gap-2 px-3">
-                    <AnimatedSidebarTrigger />
-                    <span className="text-sm font-medium">{title}</span>
+                    <AnimatedSidebarTrigger className="rounded-md text-muted-foreground hover:bg-muted hover:text-foreground">
+                        <PanelLeft aria-hidden className="size-4" />
+                    </AnimatedSidebarTrigger>
+                    {!inSettings && !inSchedules && (
+                        <span
+                            className="truncate text-sm font-medium"
+                            title={title}
+                        >
+                            {title}
+                        </span>
+                    )}
                 </header>
                 <div className="min-h-0 flex-1 overflow-y-auto">{children}</div>
             </AnimatedSidebarInset>

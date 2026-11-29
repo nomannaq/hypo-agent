@@ -22,7 +22,7 @@ export function AgentAvatar({
     className?: string;
 }) {
     return (
-        <div aria-hidden className={cn('mt-0.5 size-7 shrink-0', className)}>
+        <div aria-hidden className={cn('size-7 shrink-0', className)}>
             {live ? (
                 // Shares its layout ID with the welcome screen's orb, so the
                 // large orb settles into the first reply.

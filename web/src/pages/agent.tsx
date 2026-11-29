@@ -8,7 +8,7 @@ import {
 } from 'motion/react';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { AssistantMarkdown } from '@/components/assistant-markdown';
-import { EnrichmentPreview } from '@/components/enrichment-preview';
+import { EnrichmentComposer } from '@/components/enrichment-composer';
 import { EnrichmentResultActions } from '@/components/enrichment-result-actions';
 import {
     Message,
@@ -546,7 +546,8 @@ function Chat({
     const foreground = stoppable.filter((t) => !isBackground(t));
     const stoppableRuns = foreground.length ? foreground : stoppable;
     const [promptValue, setPromptValue] = useState('');
-    const [previewText, setPreviewText] = useState<string>();
+    const composerRef = useRef<HTMLDivElement>(null);
+    const chatLayout = useRef<HTMLDivElement>(null);
     const socket = useRef<WebSocket | null>(null);
     const chat = useRef(conversationID);
     const pending = useRef(new Map<string, QueuedPrompt>());
@@ -992,18 +993,81 @@ function Chat({
         (row) => 'lead' in row || row.from === 'assistant',
     );
 
+    useEffect(() => {
+        const composer = composerRef.current;
+        const layout = chatLayout.current;
+        if (!composer || !layout) return;
+
+        const update = () => {
+            layout.style.setProperty(
+                '--composer-clearance',
+                `${Math.max(176, composer.offsetHeight + 32)}px`,
+            );
+        };
+        const observer = new ResizeObserver(update);
+        observer.observe(composer);
+        update();
+        return () => observer.disconnect();
+    }, []);
+
+    const modePicker = (
+        <Select
+            value={mode}
+            disabled={changingChat}
+            onValueChange={(value) => {
+                const option = runModes.find((item) => item.value === value);
+                if (!option) return;
+                setMode(option.value);
+                if (enrichment !== (option.value === 'enrichment')) {
+                    requestAnimationFrame(() => {
+                        composerRef.current
+                            ?.querySelector<HTMLButtonElement>(
+                                '[aria-label="Response mode"]',
+                            )
+                            ?.focus({ preventScroll: true });
+                    });
+                }
+            }}
+        >
+            <SelectTrigger
+                aria-label="Response mode"
+                size="sm"
+                className="rounded-full border-transparent px-2.5 text-xs font-medium shadow-none hover:bg-muted dark:bg-transparent dark:hover:bg-muted"
+            >
+                <SelectValue />
+            </SelectTrigger>
+            <SelectContent
+                side="top"
+                align="start"
+                sideOffset={8}
+                avoidCollisions
+                className="min-w-40 rounded-xl motion-reduce:animate-none"
+            >
+                {runModes.map(({ value, label, icon: Icon, color }) => (
+                    <SelectItem key={value} value={value} textValue={label}>
+                        <Icon aria-hidden className={`size-3.5 ${color}`} />
+                        {label}
+                    </SelectItem>
+                ))}
+            </SelectContent>
+        </Select>
+    );
+
     return (
         <>
             <Head title="Agent" />
-            <div className="relative flex h-full w-full flex-col px-4 pb-4">
+            <div
+                ref={chatLayout}
+                className="@container relative flex h-full w-full flex-col px-3 pb-4 sm:px-4"
+            >
                 {started ? (
                     <>
                         <MessageScroller
                             navigation="rail"
                             busy={loading}
                             className="min-h-0 flex-1"
-                            viewportClassName="px-1 pt-4 pb-44"
-                            contentClassName="mx-auto min-h-full w-full max-w-3xl"
+                            viewportClassName="scroll-pb-[var(--composer-clearance,11rem)] px-1 pt-4 pb-[var(--composer-clearance,11rem)] @min-[64rem]:pr-1!"
+                            contentClassName="chat-column @container min-h-full"
                         >
                             <MessageGroup spacing="default">
                                 {rows.map((turn) =>
@@ -1018,7 +1082,7 @@ function Chat({
                                                 from="assistant"
                                                 tabIndex={-1}
                                             >
-                                                <div className="min-w-0">
+                                                <div className="w-full min-w-0">
                                                     <p className="truncate text-sm text-muted-foreground">
                                                         {turn.lead}
                                                     </p>
@@ -1054,10 +1118,11 @@ function Chat({
                                         <Message
                                             key={turn.id}
                                             from="user"
+                                            className="chat-user"
                                             animateIn
                                         >
                                             <MessageBubble variant="solid">
-                                                <MessageBubbleContent>
+                                                <MessageBubbleContent className="max-w-[min(82%,46rem)] wrap-anywhere">
                                                     {turn.text}
                                                 </MessageBubbleContent>
                                             </MessageBubble>
@@ -1081,7 +1146,7 @@ function Chat({
                                                     }
                                                 >
                                                     {item.kind === 'message' ? (
-                                                        <div className="min-w-0">
+                                                        <div className="w-full min-w-0">
                                                             <AssistantMarkdown
                                                                 text={item.text}
                                                                 animate={
@@ -1226,9 +1291,10 @@ function Chat({
                         </MessageScroller>
                     </>
                 ) : (
-                    <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col items-center justify-center gap-6 text-center">
+                    <div className="chat-column flex min-h-0 flex-1 flex-col items-center justify-center gap-6 overflow-hidden text-center">
                         <motion.div
                             layoutId="agent-orb"
+                            className={enrichment ? 'max-sm:hidden' : undefined}
                             transition={SPRING_LAYOUT}
                         >
                             <VoiceOrb
@@ -1249,12 +1315,9 @@ function Chat({
                     </div>
                 )}
                 <ComposerGlow
+                    ref={composerRef}
                     active={loading}
-                    className={
-                        started
-                            ? 'absolute inset-x-4 bottom-4 mx-auto max-w-3xl'
-                            : 'mx-auto mt-2 w-full max-w-3xl'
-                    }
+                    className={`mx-auto transition-[max-width] duration-300 motion-reduce:transition-none ${enrichment ? 'max-w-5xl' : 'max-w-2xl'} ${started ? 'absolute inset-x-3 bottom-4 z-10 sm:inset-x-4' : 'mt-2 w-full shrink-0'}`}
                 >
                     {started && !connected && (
                         <p
@@ -1264,142 +1327,63 @@ function Chat({
                             Reconnecting…
                         </p>
                     )}
-                    {enrichment && (
-                        <p className="mb-1.5 px-2 text-xs text-muted-foreground">
-                            Paste CSV with an identifier in the first column and
-                            up to 10 rows. Row data is sent to Tavily to
-                            research blank fields.{' '}
-                            <button
-                                type="button"
-                                disabled={!!promptValue.trim()}
-                                className="underline underline-offset-2 disabled:hidden"
-                                onClick={() =>
-                                    setPromptValue(
-                                        'Company domain,Headquarters,Founded\nmozilla.org,,',
-                                    )
-                                }
-                            >
-                                Insert example
-                            </button>
-                        </p>
-                    )}
-                    <PromptInput
-                        className="bg-background/60 shadow-lg backdrop-blur-xl [&_button:focus-visible]:outline-2 [&_button:focus-visible]:outline-ring"
+                    <EnrichmentComposer
+                        active={enrichment}
                         disabled={changingChat}
-                        value={promptValue}
-                        onValueChange={setPromptValue}
-                        loading={
-                            !promptValue.trim() && stoppableRuns.length > 0
-                        }
-                        labels={{
-                            stop: 'Stop',
-                            ...(enrichment && { send: 'Preview table' }),
-                        }}
-                        onStop={() => {
-                            for (const turn of stoppableRuns)
-                                void stopRun(turn);
-                        }}
-                        onSubmit={(prompt) => {
-                            if (enrichment) {
-                                setPreviewText(promptValue || prompt);
-                                return;
-                            }
-                            if (submit(prompt)) {
-                                setPromptValue('');
-                                setMode('chat');
-                            }
-                        }}
-                        leadingAction={
-                            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
-                                <Select
-                                    value={mode}
-                                    disabled={changingChat}
-                                    onValueChange={(value) => {
-                                        const option = runModes.find(
-                                            (item) => item.value === value,
-                                        );
-                                        if (option) setMode(option.value);
-                                    }}
-                                >
-                                    <SelectTrigger
-                                        aria-label="Response mode"
-                                        size="sm"
-                                        className="rounded-full border-transparent px-2.5 text-xs font-medium shadow-none hover:bg-muted dark:bg-transparent dark:hover:bg-muted"
-                                    >
-                                        <SelectValue />
-                                    </SelectTrigger>
-                                    <SelectContent
-                                        side="top"
-                                        align="start"
-                                        sideOffset={8}
-                                        avoidCollisions
-                                        className="min-w-40 rounded-xl motion-reduce:animate-none"
-                                    >
-                                        {runModes.map(
-                                            ({
-                                                value,
-                                                label,
-                                                icon: Icon,
-                                                color,
-                                            }) => (
-                                                <SelectItem
-                                                    key={value}
-                                                    value={value}
-                                                    textValue={label}
-                                                >
-                                                    <Icon
-                                                        aria-hidden
-                                                        className={`size-3.5 ${color}`}
-                                                    />
-                                                    {label}
-                                                </SelectItem>
-                                            ),
-                                        )}
-                                    </SelectContent>
-                                </Select>
-                                {latestUsage && (
-                                    <ContextMeter
-                                        limit={CONTEXT_LIMIT}
-                                        segments={[
-                                            {
-                                                key: 'conversation',
-                                                label: 'Conversation',
-                                                tokens:
-                                                    latestUsage.prompt_tokens +
-                                                    latestUsage.completion_tokens,
-                                            },
-                                        ]}
-                                        labels={{
-                                            warning:
-                                                'Nearing the context limit.',
-                                            danger: 'The context window is almost full.',
-                                        }}
-                                    />
-                                )}
-                            </div>
-                        }
-                        placeholder={
-                            deepResearch
-                                ? 'What should we research in depth?'
-                                : enrichment
-                                  ? 'Paste CSV with headers and blank fields…'
-                                  : 'Describe a hypothesis to research…'
-                        }
+                        modePicker={enrichment ? modePicker : null}
                     />
+                    {!enrichment && (
+                        <PromptInput
+                            className="border-0 bg-card/95 shadow-[0_8px_28px_rgb(0_0_0_/_0.22)] ring-1 ring-foreground/8 backdrop-blur-2xl ring-inset dark:bg-neutral-900/95 [&_button:focus-visible]:outline-2 [&_button:focus-visible]:outline-ring [&_textarea::placeholder]:text-muted-foreground"
+                            disabled={changingChat}
+                            value={promptValue}
+                            onValueChange={setPromptValue}
+                            loading={
+                                !promptValue.trim() && stoppableRuns.length > 0
+                            }
+                            labels={{ stop: 'Stop' }}
+                            onStop={() => {
+                                for (const turn of stoppableRuns)
+                                    void stopRun(turn);
+                            }}
+                            onSubmit={(prompt) => {
+                                if (submit(prompt)) {
+                                    setPromptValue('');
+                                    setMode('chat');
+                                }
+                            }}
+                            leadingAction={
+                                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+                                    {modePicker}
+                                    {latestUsage && (
+                                        <ContextMeter
+                                            limit={CONTEXT_LIMIT}
+                                            segments={[
+                                                {
+                                                    key: 'conversation',
+                                                    label: 'Conversation',
+                                                    tokens:
+                                                        latestUsage.prompt_tokens +
+                                                        latestUsage.completion_tokens,
+                                                },
+                                            ]}
+                                            labels={{
+                                                warning:
+                                                    'Nearing the context limit.',
+                                                danger: 'The context window is almost full.',
+                                            }}
+                                        />
+                                    )}
+                                </div>
+                            }
+                            placeholder={
+                                deepResearch
+                                    ? 'What should we research in depth?'
+                                    : 'Describe a hypothesis to research…'
+                            }
+                        />
+                    )}
                 </ComposerGlow>
-                {previewText !== undefined && (
-                    <EnrichmentPreview
-                        text={previewText}
-                        onClose={() => setPreviewText(undefined)}
-                        onConfirm={(csv) => {
-                            if (submit(csv, 'enrichment')) {
-                                setPreviewText(undefined);
-                                setPromptValue('');
-                                setMode('chat');
-                            }
-                        }}
-                    />
-                )}
             </div>
         </>
     );
@@ -1421,7 +1405,7 @@ function AssistantRow({
     children: ReactNode;
 }) {
     return (
-        <div id={id} className="flex w-full min-w-0 gap-3">
+        <div id={id} className="assistant-row flex w-full min-w-0 gap-3">
             <AgentAvatar live={live} activity={activity} />
             <div className="flex min-w-0 flex-1 flex-col items-start gap-2">
                 {children}

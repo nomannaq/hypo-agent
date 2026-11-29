@@ -246,12 +246,36 @@
     }
 }
 
+.chat-column {
+    --reply-measure: 75ch;
+    inline-size: 100%;
+    max-inline-size: clamp(48rem, 78cqi, 68rem);
+    margin-inline: auto;
+}
+
+.assistant-row {
+    /* Beyond the reading measure, keep equal space for the avatar and its gap. */
+    --reply-inset: max(0px, (100cqi - var(--reply-measure)) / 2 - 2.5rem);
+    padding-inline: var(--reply-inset);
+}
+
+.chat-user {
+    padding-inline-end: max(0px, (100cqi - var(--reply-measure)) / 2);
+}
+
 .assistant-prose {
-    max-inline-size: min(100%, 68ch);
     color: color-mix(in oklab, var(--foreground) 94%, var(--background));
     font-size: 1rem;
     line-height: 1.7;
     overflow-wrap: anywhere;
+}
+
+.assistant-prose > :not(.assistant-table, .assistant-code) {
+    max-inline-size: var(--reply-measure, 75ch);
+}
+
+.assistant-prose > :is(.assistant-table, .assistant-code) {
+    margin-inline: calc(-1 * var(--reply-inset, 0px));
 }
 
 .assistant-prose > * + *,
@@ -275,11 +299,11 @@
 }
 
 .assistant-prose :is(h1, h2) {
-    font-size: 1.25em;
+    font-size: 1.125em;
 }
 
 .assistant-prose h3 {
-    font-size: 1.1em;
+    font-size: 1em;
 }
 
 .assistant-prose :is(ul, ol) {
@@ -316,10 +340,16 @@
 }
 
 .assistant-prose a {
+    color: var(--color-blue-700);
+    font-weight: 500;
     text-decoration: underline;
-    text-decoration-color: color-mix(in oklab, currentColor 45%, transparent);
+    text-decoration-color: color-mix(in oklab, currentColor 40%, transparent);
     text-decoration-thickness: 1px;
-    text-underline-offset: 0.2em;
+    text-underline-offset: 0.25em;
+}
+
+.dark .assistant-prose a {
+    color: var(--color-blue-400);
 }
 
 .assistant-prose a:hover {
@@ -332,8 +362,8 @@
 }
 
 .assistant-prose blockquote {
-    border-inline-start: 2px solid var(--ring);
-    padding-inline-start: 0.9em;
+    border-inline-start: 2px solid var(--border-strong);
+    padding-inline-start: 1em;
     color: var(--muted-foreground);
 }
 
@@ -352,7 +382,8 @@
 }
 
 .assistant-prose :not(pre) > code {
-    border-radius: 0.3em;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
     background: var(--muted);
     padding: 0.12em 0.32em;
     box-decoration-break: clone;
