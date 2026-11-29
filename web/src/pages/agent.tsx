@@ -13,10 +13,14 @@ import {
     MessageBubble,
     MessageBubbleContent,
 } from '@/components/agents/message-bubble';
+import { ContextMeter } from '@/components/agents/context-meter';
+import { RunActivity, RunSources } from '@/components/run-activity';
 import {
-    AgentActivity,
-    type AgentActivityStep,
-} from '@/components/agents/agent-activity';
+    researchStage,
+    type AgentEvent,
+    type RunChild,
+    type ToolCall,
+} from '@/components/run-activity-data';
 import {
     ToolApproval,
     type ToolApprovalStatus,
@@ -29,100 +33,6 @@ import { PromptInput } from '@/components/agents/prompt-input';
 import { VoiceOrb } from '@/components/agents/voice-orb';
 import { SPRING_LAYOUT } from '@/lib/ease';
 import { agent, agentChat, cancelRun } from '@/routes';
-
-type ToolCall = { id: string; name: string; args?: unknown };
-
-const host = (url: string) => {
-    try {
-        return new URL(url).host;
-    } catch {
-        return url; // not a URL: show it as given
-    }
-};
-
-// A step label for a tool call, from its arguments when we know the tool:
-// [while running, once done].
-const toolLabel = (call: ToolCall, done: boolean) => {
-    const a = (call.args ?? {}) as {
-        query?: string;
-        url?: string;
-        element_index?: number;
-        text?: string;
-        option?: string;
-        key?: string;
-        direction?: string;
-        tasks?: { title?: string }[];
-    };
-    const el = `element ${a.element_index ?? '?'}`;
-    const labels: Record<string, [string, string]> = {
-        deep_research_plan: ['Planning the research', 'Planned the research'],
-        deep_research_collect: [
-            'Searching for sources',
-            'Collected initial evidence',
-        ],
-        deep_research_investigate: [
-            'Investigating findings and gaps',
-            'Investigated findings and gaps',
-        ],
-        deep_research_draft: ['Drafting the report', 'Drafted the report'],
-        deep_research_review: [
-            'Reviewing citations and conclusions',
-            'Reviewed citations and conclusions',
-        ],
-        deep_research_report: ['Finalizing the report', 'Finalized the report'],
-        web_search: [`Searching “${a.query}”`, `Searched “${a.query}”`],
-        browse: [`Reading ${host(a.url ?? '')}`, `Read ${host(a.url ?? '')}`],
-        browser_open: [
-            `Opening ${host(a.url ?? '')}`,
-            `Opened ${host(a.url ?? '')}`,
-        ],
-        browser_snapshot: ['Looking at the page', 'Looked at the page'],
-        browser_click: [`Clicking ${el}`, `Clicked ${el}`],
-        browser_type: [`Typing “${a.text}”`, `Typed “${a.text}”`],
-        browser_select: [`Choosing “${a.option}”`, `Chose “${a.option}”`],
-        browser_press: [`Pressing ${a.key}`, `Pressed ${a.key}`],
-        browser_scroll: [`Scrolling ${a.direction}`, `Scrolled ${a.direction}`],
-        browser_back: ['Going back', 'Went back'],
-        browser_wait: [`Waiting for “${a.text}”`, `Waited for “${a.text}”`],
-        browser_screenshot: ['Taking a screenshot', 'Took a screenshot'],
-        todo_write: ['Updating the plan', 'Updated the plan'],
-        search_tools: ['Looking up tools', 'Looked up tools'],
-        ask_user: ['Asking you', 'Asked you'],
-        read_skill: ['Loading a skill', 'Loaded a skill'],
-        schedule: ['Scheduling a task', 'Scheduled a task'],
-        remember: ['Saving a memory', 'Saved a memory'],
-        recall: ['Searching saved memories', 'Searched saved memories'],
-        session_search: ['Searching past chats', 'Searched past chats'],
-        research: [
-            `Researching ${a.tasks?.length ?? ''} topics`,
-            `Researched ${(a.tasks ?? []).map((t) => t.title).join(', ')}`,
-        ],
-    };
-    const [running, finished] = labels[call.name] ?? [
-        `Running ${call.name}`,
-        `Ran ${call.name}`,
-    ];
-    return done ? finished : running;
-};
-
-// One agent.Event from the run's stream (internal/agent/events.go).
-type AgentEvent = {
-    kind:
-        | 'user_message'
-        | 'model_reply'
-        | 'tool_result'
-        | 'failed'
-        | 'approval_requested'
-        | 'approval_decided';
-    text?: string;
-    assistant_message?: string;
-    seq?: number;
-    tool_calls?: ToolCall[];
-    call_id?: string;
-    is_error?: boolean;
-    approved?: boolean;
-    err?: string;
-};
 
 type RunLifecycle = {
     status: StoredRun['status'];
@@ -145,6 +55,8 @@ type Turn = {
     cancelling?: boolean;
     retryPrompt?: string;
     events?: AgentEvent[];
+    children?: RunChild[];
+    latestChildId?: string;
     status?: 'queued' | 'working' | 'done' | 'error';
     startedAt?: number; // performance.now() when the first event arrived
     seconds?: number; // how long the run took
@@ -178,6 +90,7 @@ type StoredRun = {
     id: string;
     prompt: string;
     events: AgentEvent[];
+    children?: RunChild[];
     failure: string;
     status: 'queued' | 'starting' | 'running' | 'succeeded' | 'failed';
     scheduled?: boolean;
@@ -205,6 +118,7 @@ const restoreRuns = (runs: StoredRun[]): Turn[] =>
             from: 'assistant',
             text: run.failure,
             events: run.events,
+            children: run.children,
             runId: run.id,
             deepResearch: run.deep_research,
             backgroundResearch: run.background_research,
@@ -232,6 +146,7 @@ type DeliveredReport = {
     lead: string;
     text: string;
     failed: boolean;
+    journal: Turn;
 };
 
 const reportID = (turn: Turn) => `report-${turn.runId}`;
@@ -281,6 +196,7 @@ function placeReports(turns: Turn[]) {
             lead: excerpt ? `${label} · ${excerpt}` : label,
             text,
             failed,
+            journal: turn,
         };
         const group = reportsAfter.get(after.id);
         if (group) group.push(report);
@@ -362,6 +278,14 @@ type ChatFrame =
           event: AgentEvent;
           finished_at?: string;
           background_research?: boolean;
+      }
+    | {
+          type: 'child_event';
+          run_id: string;
+          child_id: string;
+          title: string;
+          seq: number;
+          event: AgentEvent;
       }
     | { type: 'end'; run_id: string }
     | { type: 'error'; run_id: string; error?: string; finished_at?: string }
@@ -520,51 +444,6 @@ const approvalParameters = (call: ToolCall) => {
     return params;
 };
 
-type ToolStep = AgentActivityStep & { failed: boolean };
-
-const activityItems = (events: AgentEvent[], working: boolean): ToolStep[] => {
-    const items: ToolStep[] = [];
-    events.forEach((e, i) => {
-        if (e.kind !== 'model_reply' || !e.tool_calls?.length) return;
-        const next = events.findIndex(
-            (event, index) => index > i && event.kind === 'model_reply',
-        );
-        const batch = events.slice(i + 1, next === -1 ? undefined : next);
-        for (const call of e.tool_calls) {
-            // A chat message is shown as a message, not counted as work.
-            if (call.name === 'send_message') continue;
-            const result = batch.find(
-                (event) =>
-                    event.kind === 'tool_result' && event.call_id === call.id,
-            );
-            const asked = batch.some(
-                (e) => e.kind === 'approval_requested' && e.call_id === call.id,
-            );
-            const answered = batch.some(
-                (e) => e.kind === 'approval_decided' && e.call_id === call.id,
-            );
-            const failed = result?.is_error === true;
-            items.push({
-                id: `tool-${i}-${call.id}`,
-                type: 'step',
-                label: toolLabel(call, !!result),
-                status: result ? 'complete' : working ? 'active' : 'pending',
-                failed,
-                meta: failed
-                    ? 'failed'
-                    : !result && !working
-                      ? 'did not finish'
-                      : asked && !answered
-                        ? call.name === 'ask_user'
-                            ? 'waiting for your answer'
-                            : 'needs your approval'
-                        : undefined,
-            });
-        }
-    });
-    return items;
-};
-
 export default function Agent(props: AgentProps) {
     const [deepResearch, setDeepResearch] = useState(false);
     return (
@@ -580,9 +459,7 @@ export default function Agent(props: AgentProps) {
 const isStopping = (turn: Turn) =>
     turn.cancelling || turn.lifecycle?.cancel_requested;
 
-function runStatusLabel(turn: Turn, connected: boolean, items: ToolStep[]) {
-    if (turn.status !== 'queued' && turn.status !== 'working') return;
-    if (isStopping(turn)) return 'Stopping…';
+function queueLabel(turn: Turn, connected: boolean) {
     if (turn.status === 'queued') {
         const background = isBackground(turn);
         if (!turn.runId)
@@ -594,78 +471,13 @@ function runStatusLabel(turn: Turn, connected: boolean, items: ToolStep[]) {
                 : 'Waiting for a chat slot';
         return background ? 'Research will start shortly' : 'Queued';
     }
-    return (
-        items.findLast((item) => item.status === 'active')?.label ?? 'Thinking…'
-    );
 }
 
 const elapsedSeconds = (startedAt: number) =>
     Math.round((performance.now() - startedAt) / 1000);
 
-function RunWorkSummary({
-    items,
-    startedAt,
-    seconds,
-}: {
-    items: ToolStep[];
-    startedAt?: number;
-    seconds?: number;
-}) {
-    const [elapsed, setElapsed] = useState(() =>
-        startedAt === undefined ? 0 : elapsedSeconds(startedAt),
-    );
-    useEffect(() => {
-        if (startedAt === undefined || seconds !== undefined) return;
-        const timer = setInterval(
-            () => setElapsed(elapsedSeconds(startedAt)),
-            1000,
-        );
-        return () => clearInterval(timer);
-    }, [startedAt, seconds]);
-
-    const duration = seconds ?? (startedAt === undefined ? undefined : elapsed);
-    const summary = [
-        `${items.length} ${items.length === 1 ? 'step' : 'steps'}`,
-    ];
-    if (duration !== undefined) {
-        const minutes = Math.floor(duration / 60);
-        summary.push(
-            minutes ? `${minutes}m ${duration % 60}s` : `${duration}s`,
-        );
-    }
-    const failed = items.filter((item) => item.failed).length;
-    if (failed) summary.push(`${failed} failed`);
-
-    // The live status is separate so the step list can stay collapsed during work.
-    return (
-        <AgentActivity
-            items={items}
-            status="complete"
-            summary={summary.join(' · ')}
-        />
-    );
-}
-
-function RunActivity({ turn, connected }: { turn: Turn; connected: boolean }) {
-    const items = activityItems(turn.events ?? [], turn.status === 'working');
-    const label = runStatusLabel(turn, connected, items);
-    return (
-        <>
-            {label && (
-                <p role="status" className="text-sm text-muted-foreground">
-                    {label}
-                </p>
-            )}
-            {items.length > 0 && (
-                <RunWorkSummary
-                    items={items}
-                    startedAt={turn.startedAt}
-                    seconds={turn.seconds}
-                />
-            )}
-        </>
-    );
-}
+// ponytail: fixed window until the server exposes the active model's limit.
+const CONTEXT_LIMIT = 128000;
 
 function Chat({
     conversationID,
@@ -691,6 +503,11 @@ function Chat({
         (t) => t.status === 'working' || t.status === 'queued',
     );
     const loading = activeRuns.length > 0;
+    const latestUsage = turns
+        .findLast((turn) => turn.from === 'assistant')
+        ?.events?.findLast(
+            (event) => event.kind === 'model_reply' && event.usage,
+        )?.usage;
     // Stop ends the chat reply first; background research survives it and
     // is stopped by a later press once nothing else is running.
     const stoppable = activeRuns.filter((t) => t.runId && !isStopping(t));
@@ -815,7 +632,7 @@ function Chat({
             ) {
                 watches.current.set(turn.runId, {
                     replyId: turn.id,
-                    after: -1,
+                    after: turn.events?.at(-1)?.seq ?? -1,
                 });
             }
         }
@@ -904,6 +721,38 @@ function Chat({
                                 ? 'working'
                                 : t.status,
                     }));
+                } else if (frame.type === 'child_event') {
+                    update(subscription.replyId, (turn) => {
+                        const children = turn.children ?? [];
+                        const child = children.find(
+                            ({ id }) => id === frame.child_id,
+                        );
+                        if ((child?.events.at(-1)?.seq ?? -1) >= frame.seq)
+                            return turn;
+                        const event = { ...frame.event, seq: frame.seq };
+                        const stageCall = turn.events?.findLast(
+                            (entry) => entry.kind === 'model_reply',
+                        )?.tool_calls?.[0];
+                        const stage =
+                            stageCall && researchStage(stageCall.name);
+                        const nextChild = child
+                            ? { ...child, events: [...child.events, event] }
+                            : {
+                                  id: frame.child_id,
+                                  title: frame.title,
+                                  stage,
+                                  events: [event],
+                              };
+                        return {
+                            ...turn,
+                            latestChildId: frame.child_id,
+                            children: child
+                                ? children.map((entry) =>
+                                      entry === child ? nextChild : entry,
+                                  )
+                                : [...children, nextChild],
+                        };
+                    });
                 } else if (frame.type === 'event') {
                     if (frame.seq <= subscription.after) return;
                     subscription.after = frame.seq;
@@ -1149,9 +998,14 @@ function Chat({
                                                         {turn.text}
                                                     </p>
                                                 ) : (
-                                                    <AssistantMarkdown
-                                                        text={turn.text}
-                                                    />
+                                                    <>
+                                                        <AssistantMarkdown
+                                                            text={turn.text}
+                                                        />
+                                                        <RunSources
+                                                            turn={turn.journal}
+                                                        />
+                                                    </>
                                                 )}
                                             </div>
                                         </Message>
@@ -1183,9 +1037,23 @@ function Chat({
                                                     animateIn
                                                 >
                                                     {item.kind === 'message' ? (
-                                                        <AssistantMarkdown
-                                                            text={item.text}
-                                                        />
+                                                        <div className="min-w-0">
+                                                            <AssistantMarkdown
+                                                                text={item.text}
+                                                            />
+                                                            {turn.status ===
+                                                                'done' &&
+                                                                item.seq ===
+                                                                    turn.events?.at(
+                                                                        -1,
+                                                                    )?.seq && (
+                                                                    <RunSources
+                                                                        turn={
+                                                                            turn
+                                                                        }
+                                                                    />
+                                                                )}
+                                                        </div>
                                                     ) : (
                                                         <MessageContent>
                                                             {item.kind ===
@@ -1246,10 +1114,19 @@ function Chat({
                                                 </Message>
                                             ))}
                                             {turn.events?.length ||
+                                            turn.children?.length ||
+                                            turn.deepResearch ||
                                             turn.status !== 'done' ? (
                                                 <RunActivity
                                                     turn={turn}
-                                                    connected={connected}
+                                                    statusLabel={
+                                                        isStopping(turn)
+                                                            ? 'Stopping…'
+                                                            : queueLabel(
+                                                                  turn,
+                                                                  connected,
+                                                              )
+                                                    }
                                                 />
                                             ) : null}
                                             {delivered.has(turn.id) ? (
@@ -1337,20 +1214,41 @@ function Chat({
                             if (deepResearch) toggleDeepResearch();
                         }}
                         leadingAction={
-                            <button
-                                type="button"
-                                aria-pressed={deepResearch}
-                                disabled={changingChat}
-                                onClick={toggleDeepResearch}
-                                title="Search multiple sources and review the evidence before answering"
-                                className="inline-flex h-8 items-center gap-1.5 rounded-full border border-transparent px-2.5 text-xs font-medium text-muted-foreground hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 aria-pressed:border-primary/25 aria-pressed:bg-primary/10 aria-pressed:text-primary"
-                            >
-                                <Telescope
-                                    aria-hidden="true"
-                                    className="size-3.5"
-                                />
-                                Deep research
-                            </button>
+                            <>
+                                <button
+                                    type="button"
+                                    aria-pressed={deepResearch}
+                                    disabled={changingChat}
+                                    onClick={toggleDeepResearch}
+                                    title="Search multiple sources and review the evidence before answering"
+                                    className="inline-flex h-8 items-center gap-1.5 rounded-full border border-transparent px-2.5 text-xs font-medium text-muted-foreground hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 aria-pressed:border-primary/25 aria-pressed:bg-primary/10 aria-pressed:text-primary"
+                                >
+                                    <Telescope
+                                        aria-hidden="true"
+                                        className="size-3.5"
+                                    />
+                                    Deep research
+                                </button>
+                                {latestUsage && (
+                                    <ContextMeter
+                                        limit={CONTEXT_LIMIT}
+                                        segments={[
+                                            {
+                                                key: 'conversation',
+                                                label: 'Conversation',
+                                                tokens:
+                                                    latestUsage.prompt_tokens +
+                                                    latestUsage.completion_tokens,
+                                            },
+                                        ]}
+                                        labels={{
+                                            warning:
+                                                'Nearing the context limit.',
+                                            danger: 'The context window is almost full.',
+                                        }}
+                                    />
+                                )}
+                            </>
                         }
                         placeholder={
                             deepResearch
