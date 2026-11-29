@@ -434,9 +434,8 @@ func TestCancellationPersistsAndReleasesSlots(t *testing.T) {
 	if err := restarted.checkDue(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, "UPDATE agent_runs SET next_check = now() WHERE id = 'running'"); err != nil {
-		t.Fatal(err)
-	}
+	// A stopping run is due again on the next supervisor tick, not 15 s later.
+	time.Sleep(1100 * time.Millisecond)
 	restarted.Inspect = func(context.Context, string) (bool, error) { return false, nil }
 	if err := restarted.checkDue(ctx); err != nil {
 		t.Fatal(err)

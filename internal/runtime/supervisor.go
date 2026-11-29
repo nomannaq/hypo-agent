@@ -70,7 +70,10 @@ func (s Scheduler) checkDue(ctx context.Context) error {
 		SELECT id FROM agent_runs WHERE status IN ($1, $2) AND next_check <= clock_timestamp()
 		ORDER BY next_check, ordinal LIMIT 64 FOR UPDATE SKIP LOCKED
 	)
-	UPDATE agent_runs r SET next_check = clock_timestamp() + interval '15 seconds'
+	-- A stop request is rechecked every tick so the UI sees it land within
+	-- seconds; resending the cancel is harmless (already requested is success).
+	UPDATE agent_runs r SET next_check = clock_timestamp() +
+		CASE WHEN r.cancel_requested THEN interval '1 second' ELSE interval '15 seconds' END
 	FROM due WHERE r.id = due.id RETURNING r.id, r.status, r.workflow_input,
 		COALESCE(r.start_deadline <= clock_timestamp(), false), r.cancel_requested`,
 		Starting.String(), Running.String())
