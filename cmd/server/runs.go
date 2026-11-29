@@ -36,6 +36,7 @@ type runRequest struct {
 	RequestID      string               `json:"request_id"`
 	Prompt         string               `json:"prompt"`
 	DeepResearch   bool                 `json:"deep_research"`
+	Enrichment     bool                 `json:"enrichment"`
 	Messages       []chatHistoryMessage `json:"messages"`
 	InitialHistory []chatHistoryMessage `json:"initial_history"`
 }
@@ -51,6 +52,18 @@ func (s *server) admitRun(ctx context.Context, owner int64, in runRequest) (runt
 	req := runtime.Request{
 		ID: "run-" + rand.Text(), Owner: owner, RequestID: in.RequestID,
 		Input: executor.Input{Workflow: executor.ResponsiveWorkflowName, Skills: s.skills},
+	}
+	if in.Enrichment {
+		if in.DeepResearch || in.Messages != nil {
+			return runtime.Receipt{}, errInvalidRun
+		}
+		if len(in.Prompt) > 32<<10 {
+			return runtime.Receipt{}, errInvalidRun
+		}
+		if err := executor.ValidateEnrichment(strings.TrimSpace(in.Prompt)); err != nil {
+			return runtime.Receipt{}, err
+		}
+		req.Input.Workflow = executor.EnrichmentWorkflowName
 	}
 	if in.DeepResearch {
 		req.Input.Workflow = executor.DeepResearchWorkflowV4
@@ -105,6 +118,8 @@ func (s *server) startRun(w http.ResponseWriter, r *http.Request) {
 	receipt, err := s.admitRun(r.Context(), currentUser(r).ID, in)
 
 	switch {
+	case errors.Is(err, executor.ErrEnrichmentInput):
+		http.Error(w, err.Error(), http.StatusBadRequest)
 	case errors.Is(err, errInvalidRun):
 		http.Error(w, "bad request", http.StatusBadRequest)
 	case errors.Is(err, runtime.ErrQueueFull):
@@ -135,7 +150,7 @@ func (s *server) startWorkflow(ctx context.Context, id string, input []byte) err
 	switch workflowName {
 	case "":
 		workflowName = executor.WorkflowName
-	case executor.MemoryWorkflowName, executor.SkillsWorkflowName, executor.SchedulingWorkflowName, executor.ScheduledWorkflowName, executor.RecurringWorkflowName, executor.MessagingWorkflowName, executor.DiscoveryWorkflowName, executor.DeepResearchWorkflowName, executor.DeepResearchWorkflowV2, executor.DeepResearchWorkflowV3, executor.DeepResearchWorkflowV4, executor.OrchestratorWorkflowName, executor.ConversationalWorkflowName, executor.ResponsiveWorkflowName, executor.ScheduledWorkflowV2:
+	case executor.MemoryWorkflowName, executor.SkillsWorkflowName, executor.SchedulingWorkflowName, executor.ScheduledWorkflowName, executor.RecurringWorkflowName, executor.MessagingWorkflowName, executor.DiscoveryWorkflowName, executor.DeepResearchWorkflowName, executor.DeepResearchWorkflowV2, executor.DeepResearchWorkflowV3, executor.DeepResearchWorkflowV4, executor.OrchestratorWorkflowName, executor.ConversationalWorkflowName, executor.ResponsiveWorkflowName, executor.ScheduledWorkflowV2, executor.EnrichmentWorkflowName:
 	default:
 		return fmt.Errorf("unknown workflow type %q", workflowName)
 	}

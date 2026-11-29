@@ -92,7 +92,8 @@ func admitRun(ctx context.Context, tx pgx.Tx, req Request) (Receipt, error) {
 					return Receipt{}, err
 				}
 			}
-			modeChanged := executor.IsDeepResearchWorkflow(accepted.Workflow) != executor.IsDeepResearchWorkflow(req.Input.Workflow)
+			modeChanged := executor.IsDeepResearchWorkflow(accepted.Workflow) != executor.IsDeepResearchWorkflow(req.Input.Workflow) ||
+				(accepted.Workflow == executor.EnrichmentWorkflowName) != (req.Input.Workflow == executor.EnrichmentWorkflowName)
 			if modeChanged || prompt != req.Input.Prompt || (req.ConversationID != "" && req.ConversationID != existing.ConversationID) {
 				return Receipt{}, ErrRequestConflict
 			}
@@ -160,7 +161,7 @@ func admitRun(ctx context.Context, tx pgx.Tx, req Request) (Receipt, error) {
 	receipt := Receipt{ID: req.ID, ConversationID: chat}
 	err = tx.QueryRow(ctx, `INSERT INTO agent_runs (id, user_id, conversation_id, request_id, status, prompt, workflow_input, background_research)
 		VALUES ($1, $2, NULLIF($3, ''), NULLIF($4, ''), $5, $6, $7, $8) RETURNING created_at`,
-		req.ID, owner, chat, req.RequestID, status.String(), req.Input.Prompt, input, executor.IsDeepResearchWorkflow(req.Input.Workflow) || executor.IsScheduledWorkflow(req.Input.Workflow)).Scan(&receipt.CreatedAt)
+		req.ID, owner, chat, req.RequestID, status.String(), req.Input.Prompt, input, executor.IsDeepResearchWorkflow(req.Input.Workflow) || executor.IsScheduledWorkflow(req.Input.Workflow) || req.Input.Workflow == executor.EnrichmentWorkflowName).Scan(&receipt.CreatedAt)
 	if err != nil {
 		return Receipt{}, err
 	}
@@ -254,7 +255,7 @@ func (s Scheduler) claim(ctx context.Context) (string, []byte, error) {
 				return "", nil, err
 			}
 		}
-		if !executor.IsScheduledWorkflow(request.Workflow) {
+		if !executor.IsScheduledWorkflow(request.Workflow) && request.Workflow != executor.EnrichmentWorkflowName {
 			history, active, queued, err := chatHistory(ctx, tx, chat, ordinal, executor.IsOrchestratorWorkflow(request.Workflow))
 			if err != nil {
 				return "", nil, err

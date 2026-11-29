@@ -39,9 +39,14 @@ export const toolLabel = (call: ToolCall, done: boolean) => {
         option?: string;
         key?: string;
         direction?: string;
+        row?: number;
     };
     const el = `element ${a.element_index ?? '?'}`;
     const labels: Record<string, [string, string]> = {
+        enrich_row: [
+            `Enriching row ${a.row ?? ''}`,
+            `Checked row ${a.row ?? ''}`,
+        ],
         web_search: a.query
             ? [`Searching “${a.query}”`, `Searched “${a.query}”`]
             : ['Searching the web', 'Searched the web'],

@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 )
@@ -22,12 +24,20 @@ var tavilyClient = &http.Client{
 }
 
 func (s Searcher) tavily(ctx context.Context, path string, input, output any) error {
-	body, err := json.Marshal(input)
-	if err != nil {
-		return err
+	return s.tavilyRequest(ctx, http.MethodPost, path, input, output, http.StatusOK)
+}
+
+func (s Searcher) tavilyRequest(ctx context.Context, method, path string, input, output any, statuses ...int) error {
+	var reader io.Reader
+	if input != nil {
+		body, err := json.Marshal(input)
+		if err != nil {
+			return err
+		}
+		reader = bytes.NewReader(body)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		strings.TrimRight(cmp.Or(s.TavilyURL, tavilyEndpoint), "/")+path, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, method,
+		strings.TrimRight(cmp.Or(s.TavilyURL, tavilyEndpoint), "/")+path, reader)
 	if err != nil {
 		return err
 	}
@@ -42,10 +52,10 @@ func (s Searcher) tavily(ctx context.Context, path string, input, output any) er
 	}
 	defer resp.Body.Close()
 	// Provider errors and malformed bodies can echo request data.
-	if resp.StatusCode != http.StatusOK {
+	if !slices.Contains(statuses, resp.StatusCode) {
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	if err := json.NewDecoder(resp.Body).Decode(output); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(output); err != nil {
 		return errors.New("invalid JSON response")
 	}
 	return nil

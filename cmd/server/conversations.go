@@ -28,6 +28,7 @@ type chatRun struct {
 	Status             runtime.Status   `json:"status"`
 	Scheduled          bool             `json:"scheduled,omitempty"`
 	DeepResearch       bool             `json:"deep_research,omitempty"`
+	Enrichment         bool             `json:"enrichment,omitempty"`
 	BackgroundResearch bool             `json:"background_research,omitempty"`
 	CreatedAt          string           `json:"created_at,omitempty"`
 	FinishedAt         string           `json:"finished_at,omitempty"`
@@ -171,6 +172,7 @@ func (s *server) agentPage(w http.ResponseWriter, r *http.Request) {
 				run.FinishedAt = runTimestamp(*finished)
 			}
 			run.DeepResearch = executor.IsDeepResearchWorkflow(workflow)
+			run.Enrichment = workflow == executor.EnrichmentWorkflowName
 			return run, run.Status.UnmarshalText([]byte(raw))
 		})
 		if err != nil {

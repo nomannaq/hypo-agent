@@ -1,5 +1,5 @@
 import { Head, router } from '@inertiajs/react';
-import { Telescope } from 'lucide-react';
+import { Table2, Telescope } from 'lucide-react';
 import {
     motion,
     type MotionValue,
@@ -57,6 +57,7 @@ type Turn = {
     messages?: string[];
     runId?: string;
     deepResearch?: boolean;
+    enrichment?: boolean;
     backgroundResearch?: boolean;
     createdAt?: string;
     finishedAt?: string;
@@ -114,6 +115,7 @@ type StoredRun = {
     status: 'queued' | 'starting' | 'running' | 'succeeded' | 'failed';
     scheduled?: boolean;
     deep_research?: boolean;
+    enrichment?: boolean;
     background_research?: boolean;
     created_at?: string;
     finished_at?: string;
@@ -140,6 +142,7 @@ const restoreRuns = (runs: StoredRun[]): Turn[] =>
             children: run.children,
             runId: run.id,
             deepResearch: run.deep_research,
+            enrichment: run.enrichment,
             backgroundResearch: run.background_research,
             createdAt: run.created_at,
             finishedAt: run.finished_at,
@@ -157,6 +160,7 @@ const restoreRuns = (runs: StoredRun[]): Turn[] =>
 
 const isBackground = (turn: Turn) =>
     turn.deepResearch ||
+    turn.enrichment ||
     turn.lifecycle?.background_research ||
     turn.backgroundResearch;
 
@@ -210,7 +214,13 @@ function placeReports(turns: Turn[]) {
             .trim();
         const excerpt =
             prompt.length > 64 ? `${prompt.slice(0, 64).trimEnd()}…` : prompt;
-        const label = failed ? 'Research failed' : 'Research finished';
+        const label = turn.enrichment
+            ? failed
+                ? 'Enrichment failed'
+                : 'Enrichment finished'
+            : failed
+              ? 'Research failed'
+              : 'Research finished';
         const report = {
             id: reportID(turn),
             lead: excerpt ? `${label} · ${excerpt}` : label,
@@ -273,10 +283,15 @@ type ChatFrame =
     | { type: 'error'; run_id: string; error?: string; finished_at?: string }
     | { type: 'ping' | 'pong' };
 
+const modePillClass =
+    'inline-flex h-8 items-center gap-1.5 rounded-full border border-transparent px-2.5 text-xs font-medium text-muted-foreground hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 aria-pressed:border-primary/25 aria-pressed:bg-primary/10 aria-pressed:text-primary';
+
+type RunMode = 'chat' | 'research' | 'enrichment';
+
 type QueuedPrompt = {
     replyId: number;
     prompt: string;
-    deepResearch: boolean;
+    mode: RunMode;
     sentOn?: WebSocket;
     initialHistory?: { role: Turn['from']; content: string }[];
 };
@@ -432,13 +447,13 @@ const approvalParameters = (call: ToolCall) => {
 };
 
 export default function Agent(props: AgentProps) {
-    const [deepResearch, setDeepResearch] = useState(false);
+    const [mode, setMode] = useState<RunMode>('chat');
     return (
         <Chat
             key={props.conversationID || (props.newChat ? 'new' : 'legacy')}
             {...props}
-            deepResearch={deepResearch}
-            toggleDeepResearch={() => setDeepResearch((active) => !active)}
+            mode={mode}
+            setMode={setMode}
         />
     );
 }
@@ -470,12 +485,14 @@ function Chat({
     conversationID,
     runs,
     newChat,
-    deepResearch,
-    toggleDeepResearch,
+    mode,
+    setMode,
 }: AgentProps & {
-    deepResearch: boolean;
-    toggleDeepResearch: () => void;
+    mode: RunMode;
+    setMode: (mode: RunMode) => void;
 }) {
+    const deepResearch = mode === 'research';
+    const enrichment = mode === 'enrichment';
     const [legacy] = useState(
         () => !conversationID && !newChat && loadTurns().length > 0,
     );
@@ -582,7 +599,8 @@ function Chat({
                         request_id: requestId,
                         conversation_id: chat.current,
                         prompt: task.prompt,
-                        deep_research: task.deepResearch,
+                        deep_research: task.mode === 'research',
+                        enrichment: task.mode === 'enrichment',
                         initial_history: chat.current
                             ? undefined
                             : task.initialHistory,
@@ -809,7 +827,7 @@ function Chat({
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
-    const submit = (prompt: string, researchMode = deepResearch) => {
+    const submit = (prompt: string, runMode = mode) => {
         const text = prompt.trim();
         if (!text || navigating.current) return;
         const userId = nextId.current++;
@@ -833,7 +851,7 @@ function Chat({
         pending.current.set(crypto.randomUUID(), {
             replyId,
             prompt: text,
-            deepResearch: researchMode,
+            mode: runMode,
             initialHistory,
         });
 
@@ -846,7 +864,8 @@ function Chat({
                 text: '',
                 status: 'queued',
                 retryPrompt: text,
-                deepResearch: researchMode,
+                deepResearch: runMode === 'research',
+                enrichment: runMode === 'enrichment',
             },
         ]);
         if (socket.current) sendPending(socket.current);
@@ -1131,8 +1150,11 @@ function Chat({
                                                         onClick={() =>
                                                             submit(
                                                                 turn.retryPrompt!,
-                                                                turn.deepResearch ??
-                                                                    false,
+                                                                turn.enrichment
+                                                                    ? 'enrichment'
+                                                                    : turn.deepResearch
+                                                                      ? 'research'
+                                                                      : 'chat',
                                                             )
                                                         }
                                                     >
@@ -1184,6 +1206,25 @@ function Chat({
                             Reconnecting…
                         </p>
                     )}
+                    {enrichment && (
+                        <p className="mb-1.5 px-2 text-xs text-muted-foreground">
+                            Paste CSV with an identifier in the first column and
+                            up to 10 rows. Row data is sent to Tavily to
+                            research blank fields.{' '}
+                            <button
+                                type="button"
+                                disabled={!!promptValue.trim()}
+                                className="underline underline-offset-2 disabled:hidden"
+                                onClick={() =>
+                                    setPromptValue(
+                                        'Company domain,Headquarters,Founded\nmozilla.org,,',
+                                    )
+                                }
+                            >
+                                Insert example
+                            </button>
+                        </p>
+                    )}
                     <PromptInput
                         className="bg-background/60 shadow-lg backdrop-blur-xl [&_button:focus-visible]:outline-2 [&_button:focus-visible]:outline-ring"
                         disabled={changingChat}
@@ -1200,23 +1241,42 @@ function Chat({
                         onSubmit={(prompt) => {
                             submit(prompt);
                             setPromptValue('');
-                            if (deepResearch) toggleDeepResearch();
+                            setMode('chat');
                         }}
                         leadingAction={
-                            <>
+                            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
                                 <button
                                     type="button"
                                     aria-pressed={deepResearch}
                                     disabled={changingChat}
-                                    onClick={toggleDeepResearch}
+                                    onClick={() =>
+                                        setMode(
+                                            deepResearch ? 'chat' : 'research',
+                                        )
+                                    }
                                     title="Search multiple sources and review the evidence before answering"
-                                    className="inline-flex h-8 items-center gap-1.5 rounded-full border border-transparent px-2.5 text-xs font-medium text-muted-foreground hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 aria-pressed:border-primary/25 aria-pressed:bg-primary/10 aria-pressed:text-primary"
+                                    className={modePillClass}
                                 >
                                     <Telescope
                                         aria-hidden="true"
                                         className="size-3.5"
                                     />
                                     Deep research
+                                </button>
+                                <button
+                                    type="button"
+                                    aria-pressed={enrichment}
+                                    disabled={changingChat}
+                                    onClick={() =>
+                                        setMode(
+                                            enrichment ? 'chat' : 'enrichment',
+                                        )
+                                    }
+                                    title="Fill blank CSV cells with sourced web research"
+                                    className={modePillClass}
+                                >
+                                    <Table2 aria-hidden className="size-3.5" />
+                                    Enrichment
                                 </button>
                                 {latestUsage && (
                                     <ContextMeter
@@ -1237,12 +1297,14 @@ function Chat({
                                         }}
                                     />
                                 )}
-                            </>
+                            </div>
                         }
                         placeholder={
                             deepResearch
                                 ? 'What should we research in depth?'
-                                : 'Describe a hypothesis to research…'
+                                : enrichment
+                                  ? 'Paste CSV with headers and blank fields…'
+                                  : 'Describe a hypothesis to research…'
                         }
                     />
                 </ComposerGlow>
