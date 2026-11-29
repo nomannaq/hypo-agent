@@ -7,10 +7,13 @@ import (
 	"testing"
 
 	inertia "github.com/romsar/gonertia/v2"
+
+	"nomanqureshi.dev/hpyo-agent/internal/runtime"
 )
 
 func TestWorkspacePagesOnlyShareOwnedChats(t *testing.T) {
 	s := childEventsTestServer(t)
+	s.scheduler = runtime.Scheduler{DB: s.db}
 	ctx := t.Context()
 	if _, err := s.db.Exec(ctx, `INSERT INTO users (id, name, email, password_hash) VALUES (2, 'Two', 'two@test', '-');
 		INSERT INTO conversations (id, user_id, title) VALUES ('other', 2, 'Private chat')`); err != nil {
@@ -22,14 +25,22 @@ func TestWorkspacePagesOnlyShareOwnedChats(t *testing.T) {
 			r.Header.Set("X-Inertia", "true")
 			r = r.WithContext(context.WithValue(r.Context(), userKey{}, &user{ID: 1}))
 			w := httptest.NewRecorder()
-			s.render(w, r, component)
+			if component == "schedules" {
+				s.schedulesPage(w, r)
+			} else {
+				s.render(w, r, component)
+			}
 			var result struct {
 				Props struct {
 					Conversations []conversationLink
+					Schedules     json.RawMessage
 				}
 			}
 			if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
 				t.Fatal(err)
+			}
+			if component == "schedules" && len(result.Props.Schedules) == 0 {
+				t.Fatal("schedules page props were dropped")
 			}
 			chats := result.Props.Conversations
 			if len(chats) != 1 || chats[0].ID != "chat" {

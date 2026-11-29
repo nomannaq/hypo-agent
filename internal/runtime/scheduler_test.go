@@ -49,7 +49,7 @@ func runtimeTestDB(t *testing.T, migrations ...string) *pgxpool.Pool {
 	}
 	t.Cleanup(pool.Close)
 
-	base := []string{"20261119191023_create_users.sql", "20261120223657_create_run_events.sql", "20261122004308_durable_conversations.sql"}
+	base := []string{"20261119191023_create_users.sql", "20261120223657_create_run_events.sql", "20261121174419_create_run_artifacts.sql", "20261122004308_durable_conversations.sql"}
 	base = append(base, "20261122014500_assistant_messages.sql", "20261122015500_research_lane.sql", "20261122015600_conversation_run_lanes.sql", "20261122015700_run_cancellation.sql")
 	for _, name := range append(base, migrations...) {
 		sql, err := db.Migrations.ReadFile("migrations/" + name)
