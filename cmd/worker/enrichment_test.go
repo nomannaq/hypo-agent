@@ -49,22 +49,29 @@ func TestEnrichmentSubmitsEachRowAtMostOnce(t *testing.T) {
 	}
 
 	var calls atomic.Int32
-	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch calls.Add(1) {
 		case 1:
 			w.WriteHeader(http.StatusCreated)
 			fmt.Fprint(w, `{"request_id":"task-id","status":"pending"}`)
 		case 2:
 			w.WriteHeader(http.StatusServiceUnavailable)
+		case 4:
+			if r.Header.Get("Authorization") != "Bearer backup" {
+				t.Error("research fallback did not use the backup key")
+			}
+			w.WriteHeader(http.StatusCreated)
+			fmt.Fprint(w, `{"request_id":"backup-task","status":"pending"}`)
 		default:
 			w.WriteHeader(http.StatusTooManyRequests)
 		}
 	}))
 	defer provider.Close()
-	submit := enrichmentSubmitter(pool, tool.Searcher{TavilyURL: provider.URL, TavilyKey: "test"})
+	submit := enrichmentSubmitter(pool, tool.Searcher{TavilyURL: provider.URL, TavilyKey: "test", TavilyKey2: "backup"})
 	for _, test := range []struct{ key, want string }{
 		{"run/enrich/1", "task-id"}, {"run/enrich/2", ""},
-		{"run/enrich/3", executor.EnrichmentRejectedReceipt},
+		{"run/enrich/3", "key2:backup-task"},
+		{"run/enrich/4", executor.EnrichmentRejectedReceipt},
 	} {
 		for range 2 {
 			got, err := submit(ctx, executor.EnrichmentStart{RunID: "run", Key: test.key})
@@ -73,7 +80,7 @@ func TestEnrichmentSubmitsEachRowAtMostOnce(t *testing.T) {
 			}
 		}
 	}
-	if calls.Load() != 3 {
-		t.Fatalf("expected one provider submission per row, got %d", calls.Load())
+	if calls.Load() != 6 {
+		t.Fatalf("expected four primary requests and two fallbacks across retries, got %d", calls.Load())
 	}
 }

@@ -55,8 +55,9 @@ func main() {
 	// agent can click through a site. They run without approval, by
 	// choice: the agent is autonomous in the browser.
 	web := tool.Searcher{
-		SearXNG:   cmp.Or(os.Getenv("SEARXNG_URL"), "http://localhost:8888"),
-		TavilyKey: os.Getenv("TAVILY_KEY"),
+		SearXNG:    cmp.Or(os.Getenv("SEARXNG_URL"), "http://localhost:8888"),
+		TavilyKey:  os.Getenv("TAVILY_KEY"),
+		TavilyKey2: os.Getenv("TAVILY_KEY2"),
 		// Research workers repeat each other's queries; a day-old answer is
 		// fresh enough and spares the rate-limited backends. A cache outage
 		// never blocks a search or extract.

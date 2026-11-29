@@ -53,14 +53,14 @@ type renderedPage struct{ Title, URL, Body string }
 
 func browse(ctx context.Context, rawURL string, s Searcher, render func(context.Context) (renderedPage, error)) (string, error) {
 	browserCtx := ctx
-	if s.TavilyKey != "" {
+	if s.HasTavily() {
 		// Leave time for extraction if the browser stalls.
 		var cancel context.CancelFunc
 		browserCtx, cancel = context.WithTimeout(ctx, 45*time.Second)
 		defer cancel()
 	}
 	page, err := render(browserCtx)
-	if s.TavilyKey != "" {
+	if s.HasTavily() {
 		var fallback bool
 		fallback, err = extractFallback(rawURL, page, err)
 		if fallback {

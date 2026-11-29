@@ -14,7 +14,7 @@ import (
 
 func enrichmentSubmitter(db *pgxpool.Pool, tavily tool.Searcher) func(context.Context, executor.EnrichmentStart) (string, error) {
 	return func(ctx context.Context, in executor.EnrichmentStart) (string, error) {
-		if tavily.TavilyKey == "" {
+		if !tavily.HasTavily() {
 			return "", errors.New("Tavily is not configured")
 		}
 		// Claim before POST: Tavily does not document an idempotency key. An

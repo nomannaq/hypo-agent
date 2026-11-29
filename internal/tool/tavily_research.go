@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strings"
 )
 
 // ResearchRequest asks for a single structured result through Tavily Research.
@@ -24,25 +25,34 @@ type ResearchTask struct {
 	} `json:"sources"`
 }
 
+// The durable receipt stores a credential slot, never the credential itself.
+// Unprefixed receipts belong to the primary key, including older runs.
+const tavilyBackupReceiptPrefix = "key2:"
+
 func (s Searcher) StartResearch(ctx context.Context, in ResearchRequest) (string, error) {
-	if s.TavilyKey == "" {
-		return "", errors.New("Tavily is not configured")
-	}
 	var task ResearchTask
-	if err := s.tavilyRequest(ctx, http.MethodPost, "/research", in, &task, http.StatusOK, http.StatusCreated); err != nil {
+	backup, err := s.tavilyWithFallback(ctx, "/research", in, &task, http.StatusOK, http.StatusCreated)
+	if err != nil {
 		return "", err
 	}
 	if task.ID == "" {
 		return "", errors.New("Tavily did not return a research task ID")
 	}
+	if backup {
+		return tavilyBackupReceiptPrefix + task.ID, nil
+	}
 	return task.ID, nil
 }
 
 func (s Searcher) ResearchStatus(ctx context.Context, id string) (ResearchTask, error) {
+	key := s.TavilyKey
+	if providerID, backup := strings.CutPrefix(id, tavilyBackupReceiptPrefix); backup {
+		id, key = providerID, s.TavilyKey2
+	}
 	var task ResearchTask
 	if id == "" || id == "." || id == ".." {
 		return task, errors.New("invalid research task ID")
 	}
-	err := s.tavilyRequest(ctx, http.MethodGet, "/research/"+url.PathEscape(id), nil, &task, http.StatusOK, http.StatusAccepted)
+	err := s.tavilyRequest(ctx, key, http.MethodGet, "/research/"+url.PathEscape(id), nil, &task, http.StatusOK, http.StatusAccepted)
 	return task, err
 }

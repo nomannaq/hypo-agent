@@ -16,14 +16,15 @@ const (
 	maxResults     = 10
 )
 
-// Searcher is where web_search looks: the Tavily Search API when TavilyKey is
-// set, then the SearXNG instance at SearXNG. Cache, if set, keeps formatted
+// Searcher is where web_search looks: the Tavily Search API when configured,
+// then the SearXNG instance at SearXNG. Cache, if set, keeps formatted
 // results by normalized query and also caches successful Tavily extracts.
 type Searcher struct {
-	SearXNG   string
-	TavilyKey string
-	TavilyURL string // tests; empty means the public API
-	Cache     func(ctx context.Context, key string, fetch func() (string, error)) (string, error)
+	SearXNG    string
+	TavilyKey  string
+	TavilyKey2 string
+	TavilyURL  string // tests; empty means the public API
+	Cache      func(ctx context.Context, key string, fetch func() (string, error)) (string, error)
 }
 
 // result is one search hit in the shape both backends are reduced to.
@@ -75,7 +76,7 @@ func WebSearch(s Searcher) Tool {
 // backend answered and found nothing; any failure is reported instead.
 func (s Searcher) search(ctx context.Context, query string, limit int) (string, error) {
 	var failures []error
-	if s.TavilyKey != "" {
+	if s.HasTavily() {
 		results, err := s.tavilySearch(ctx, query, limit)
 		if err == nil {
 			return format(results, limit), nil

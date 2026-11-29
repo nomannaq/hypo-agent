@@ -16,10 +16,16 @@ import (
 )
 
 const tavilyEndpoint = "https://api.tavily.com"
+const (
+	tavilyPlanLimit       = 432
+	tavilyPayAsYouGoLimit = 433
+)
 
 type TavilyHTTPError int
 
 func (status TavilyHTTPError) Error() string { return fmt.Sprintf("HTTP %d", status) }
+
+var errTavilyUnconfigured = errors.New("Tavily is not configured")
 
 var tavilyClient = &http.Client{
 	Timeout: 30 * time.Second,
@@ -29,10 +35,34 @@ var tavilyClient = &http.Client{
 }
 
 func (s Searcher) tavily(ctx context.Context, path string, input, output any) error {
-	return s.tavilyRequest(ctx, http.MethodPost, path, input, output, http.StatusOK)
+	_, err := s.tavilyWithFallback(ctx, path, input, output, http.StatusOK)
+	return err
 }
 
-func (s Searcher) tavilyRequest(ctx context.Context, method, path string, input, output any, statuses ...int) error {
+func (s Searcher) HasTavily() bool { return s.TavilyKey != "" || s.TavilyKey2 != "" }
+
+// Retry only explicit capacity rejections. A timed-out submission could have
+// created a research task and must not be repeated with another credential.
+func (s Searcher) tavilyWithFallback(ctx context.Context, path string, input, output any, statuses ...int) (usedBackup bool, err error) {
+	if s.TavilyKey != "" {
+		err = s.tavilyRequest(ctx, s.TavilyKey, http.MethodPost, path, input, output, statuses...)
+		var status TavilyHTTPError
+		if !errors.As(err, &status) ||
+			(status != http.StatusTooManyRequests && status != tavilyPlanLimit && status != tavilyPayAsYouGoLimit) ||
+			s.TavilyKey2 == "" || s.TavilyKey2 == s.TavilyKey {
+			return false, err
+		}
+	}
+	if s.TavilyKey2 == "" {
+		return false, errTavilyUnconfigured
+	}
+	return true, s.tavilyRequest(ctx, s.TavilyKey2, http.MethodPost, path, input, output, statuses...)
+}
+
+func (s Searcher) tavilyRequest(ctx context.Context, key, method, path string, input, output any, statuses ...int) error {
+	if key == "" {
+		return errTavilyUnconfigured
+	}
 	var reader io.Reader
 	if input != nil {
 		body, err := json.Marshal(input)
@@ -47,7 +77,7 @@ func (s Searcher) tavilyRequest(ctx context.Context, method, path string, input,
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+s.TavilyKey)
+	req.Header.Set("Authorization", "Bearer "+key)
 	resp, err := tavilyClient.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
