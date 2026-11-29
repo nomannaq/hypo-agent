@@ -257,10 +257,11 @@ func IsOrchestratorWorkflow(name string) bool {
 }
 
 func IsScheduledWorkflow(name string) bool {
-	return name == ScheduledWorkflowName || name == ScheduledWorkflowV2
+	return name == ScheduledWorkflowName || name == ScheduledWorkflowV2 || name == CompanyWatchWorkflowV1
 }
 
 type Input struct {
+	CompanyWatch          *CompanyWatch        `json:"company_watch,omitempty"`
 	EnrichmentRetry       *EnrichmentRetry     `json:"enrichment_retry,omitempty"`
 	EnrichmentDiscovered  []int                `json:"enrichment_discovered,omitempty"`
 	EnrichmentColumnOrder []int                `json:"enrichment_column_order,omitempty"`
@@ -373,7 +374,8 @@ func (r *Runner) Run(c kernel.Ctx, in Input) (agent.State, error) {
 		return s, err
 	}
 	system := r.System
-	if (r.WorkflowType == SchedulingWorkflowName || r.WorkflowType == RecurringWorkflowName || r.WorkflowType == MessagingWorkflowName || discovery) && !in.Subagent {
+	companyResearch := r.WorkflowType == CompanyResearchWorkflowV1
+	if (r.WorkflowType == SchedulingWorkflowName || r.WorkflowType == RecurringWorkflowName || r.WorkflowType == MessagingWorkflowName || companyResearch || discovery) && !in.Subagent {
 		system += "\nCurrent time in UTC is " + c.Now().UTC().Format(time.RFC3339) + "."
 	}
 	if orchestrator {
@@ -486,6 +488,9 @@ func (r *Runner) Run(c kernel.Ctx, in Input) (agent.State, error) {
 			}
 			if backgroundReads && len(resp.ToolCalls) == 0 && strings.TrimSpace(resp.Content) == "" {
 				resp.Content = fallback(s)
+			}
+			if companyResearch && len(resp.ToolCalls) == 0 && (strings.TrimSpace(resp.Content) == "" || len(deepSources(s.Messages)) == 0) {
+				resp.Content = companyEvidenceUnavailable
 			}
 			if orchestrator && len(resp.ToolCalls) == 0 && strings.TrimSpace(resp.Content) == "" {
 				if err := fail("the model returned no visible answer"); err != nil {

@@ -32,6 +32,7 @@ type chatRun struct {
 	Status             runtime.Status   `json:"status"`
 	Scheduled          bool             `json:"scheduled,omitempty"`
 	DeepResearch       bool             `json:"deep_research,omitempty"`
+	CompanyResearch    bool             `json:"company_research,omitempty"`
 	Enrichment         bool             `json:"enrichment,omitempty"`
 	BackgroundResearch bool             `json:"background_research,omitempty"`
 	CreatedAt          string           `json:"created_at,omitempty"`
@@ -145,8 +146,11 @@ func (s *server) deleteConversation(w http.ResponseWriter, r *http.Request) {
 	}
 	var busy bool
 	err = tx.QueryRow(ctx, `SELECT EXISTS (
-		SELECT 1 FROM agent_runs WHERE conversation_id = c.id AND user_id = c.user_id
-		AND status IN ('queued', 'starting', 'running')
+		SELECT 1 FROM agent_runs r WHERE r.user_id = c.user_id AND r.status IN ('queued', 'starting', 'running')
+		AND (r.conversation_id = c.id OR EXISTS (
+			SELECT 1 FROM schedules s JOIN schedule_occurrences o ON o.schedule_id=s.id
+			WHERE s.conversation_id=c.id AND s.user_id=c.user_id AND o.run_id=r.id
+		))
 	) FROM conversations c WHERE c.id = $1 AND c.user_id = $2`, id, owner).Scan(&busy)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -160,6 +164,13 @@ func (s *server) deleteConversation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Watch runs live outside the chat transcript but belong to its schedule.
+	if _, err := tx.Exec(ctx, `DELETE FROM agent_runs r USING schedules s, schedule_occurrences o
+		WHERE s.conversation_id=$1 AND s.user_id=$2 AND o.schedule_id=s.id
+		AND r.id=o.run_id AND r.user_id=$2 AND r.conversation_id IS NULL`, id, owner); err != nil {
+		s.fail(w, err)
+		return
+	}
 	if _, err := tx.Exec(ctx, "DELETE FROM conversations WHERE id = $1 AND user_id = $2", id, owner); err != nil {
 		s.fail(w, err)
 		return
@@ -245,6 +256,7 @@ func (s *server) agentPage(w http.ResponseWriter, r *http.Request) {
 				run.FinishedAt = runTimestamp(*finished)
 			}
 			run.DeepResearch = executor.IsDeepResearchWorkflow(workflow)
+			run.CompanyResearch = workflow == executor.CompanyResearchWorkflowV1
 			run.Enrichment = executor.IsEnrichmentWorkflow(workflow)
 			return run, run.Status.UnmarshalText([]byte(raw))
 		})

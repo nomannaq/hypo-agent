@@ -1,5 +1,5 @@
 import { Head, router } from '@inertiajs/react';
-import { MessageSquare, Table2, Telescope } from 'lucide-react';
+import { Building2, MessageSquare, Table2, Telescope } from 'lucide-react';
 import {
     motion,
     type MotionValue,
@@ -8,6 +8,10 @@ import {
 } from 'motion/react';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { AssistantMarkdown } from '@/components/assistant-markdown';
+import {
+    CompanyWatchAction,
+    CompanyWatchUpdates,
+} from '@/components/company-watch';
 import { EnrichmentComposer } from '@/components/enrichment-composer';
 import { EnrichmentResultActions } from '@/components/enrichment-result-actions';
 import {
@@ -66,6 +70,7 @@ type Turn = {
     messages?: string[];
     runId?: string;
     deepResearch?: boolean;
+    companyResearch?: boolean;
     enrichment?: boolean;
     backgroundResearch?: boolean;
     createdAt?: string;
@@ -124,6 +129,7 @@ type StoredRun = {
     status: 'queued' | 'starting' | 'running' | 'succeeded' | 'failed';
     scheduled?: boolean;
     deep_research?: boolean;
+    company_research?: boolean;
     enrichment?: boolean;
     background_research?: boolean;
     created_at?: string;
@@ -151,6 +157,7 @@ const restoreRuns = (runs: StoredRun[]): Turn[] =>
             children: run.children,
             runId: run.id,
             deepResearch: run.deep_research,
+            companyResearch: run.company_research,
             enrichment: run.enrichment,
             backgroundResearch: run.background_research,
             createdAt: run.created_at,
@@ -169,6 +176,7 @@ const restoreRuns = (runs: StoredRun[]): Turn[] =>
 
 const isBackground = (turn: Turn) =>
     turn.deepResearch ||
+    turn.companyResearch ||
     turn.enrichment ||
     turn.lifecycle?.background_research ||
     turn.backgroundResearch;
@@ -227,9 +235,13 @@ function placeReports(turns: Turn[]) {
             ? failed
                 ? 'Enrichment failed'
                 : 'Enrichment finished'
-            : failed
-              ? 'Research failed'
-              : 'Research finished';
+            : turn.companyResearch
+              ? failed
+                  ? 'Company research failed'
+                  : 'Company research finished'
+              : failed
+                ? 'Research failed'
+                : 'Research finished';
         const report = {
             id: reportID(turn),
             lead: excerpt ? `${label} · ${excerpt}` : label,
@@ -304,6 +316,12 @@ const runModes = [
         label: 'Deep research',
         icon: Telescope,
         color: 'text-cyan-700 dark:text-cyan-400',
+    },
+    {
+        value: 'company',
+        label: 'Company research',
+        icon: Building2,
+        color: 'text-emerald-700 dark:text-emerald-400',
     },
     {
         value: 'enrichment',
@@ -520,6 +538,7 @@ function Chat({
     setMode: (mode: RunMode) => void;
 }) {
     const deepResearch = mode === 'research';
+    const companyResearch = mode === 'company';
     const enrichment = mode === 'enrichment';
     const [legacy] = useState(
         () => !conversationID && !newChat && loadTurns().length > 0,
@@ -630,6 +649,7 @@ function Chat({
                         conversation_id: chat.current,
                         prompt: task.prompt,
                         deep_research: task.mode === 'research',
+                        company_research: task.mode === 'company',
                         enrichment: task.mode === 'enrichment',
                         enrichment_retry: task.retrySource,
                         initial_history: chat.current
@@ -864,7 +884,7 @@ function Chat({
         const userId = nextId.current++;
         const replyId = nextId.current++;
         const initialHistory =
-            legacy && !chat.current
+            legacy && !chat.current && runMode !== 'company'
                 ? turns
                       .filter((turn) => turn.id < legacyLimit)
                       .flatMap((turn) =>
@@ -897,6 +917,7 @@ function Chat({
                 status: 'queued',
                 retryPrompt: text,
                 deepResearch: runMode === 'research',
+                companyResearch: runMode === 'company',
                 enrichment: runMode === 'enrichment',
             },
         ]);
@@ -904,9 +925,12 @@ function Chat({
         return true;
     };
 
-    const enrichmentActions = (turn: Turn) => {
+    const reportActions = (turn: Turn) => {
         const { runId, retryPrompt } = turn;
-        if (!turn.enrichment || !runId || turn.status !== 'done') return null;
+        if (!runId || turn.status !== 'done') return null;
+        if (turn.companyResearch)
+            return <CompanyWatchAction runId={runId} subject={retryPrompt} />;
+        if (!turn.enrichment) return null;
         return (
             <EnrichmentResultActions
                 key={runId}
@@ -1106,7 +1130,7 @@ function Chat({
                                                                     turn.journal
                                                                 }
                                                             />
-                                                            {enrichmentActions(
+                                                            {reportActions(
                                                                 turn.journal,
                                                             )}
                                                         </>
@@ -1169,7 +1193,7 @@ function Chat({
                                                                 turn.events?.at(
                                                                     -1,
                                                                 )?.seq &&
-                                                                enrichmentActions(
+                                                                reportActions(
                                                                     turn,
                                                                 )}
                                                         </div>
@@ -1235,6 +1259,7 @@ function Chat({
                                             {turn.events?.length ||
                                             turn.children?.length ||
                                             turn.deepResearch ||
+                                            turn.companyResearch ||
                                             turn.status !== 'done' ? (
                                                 <RunActivity
                                                     turn={turn}
@@ -1275,9 +1300,11 @@ function Chat({
                                                                 turn.retryPrompt!,
                                                                 turn.enrichment
                                                                     ? 'enrichment'
-                                                                    : turn.deepResearch
-                                                                      ? 'research'
-                                                                      : 'chat',
+                                                                    : turn.companyResearch
+                                                                      ? 'company'
+                                                                      : turn.deepResearch
+                                                                        ? 'research'
+                                                                        : 'chat',
                                                             )
                                                         }
                                                     >
@@ -1286,6 +1313,15 @@ function Chat({
                                                 )}
                                         </AssistantRow>
                                     ),
+                                )}
+                                {turns.some(
+                                    (turn) =>
+                                        turn.companyResearch &&
+                                        turn.status === 'done',
+                                ) && (
+                                    <CompanyWatchUpdates
+                                        chat={conversationID}
+                                    />
                                 )}
                             </MessageGroup>
                         </MessageScroller>
@@ -1377,9 +1413,11 @@ function Chat({
                                 </div>
                             }
                             placeholder={
-                                deepResearch
-                                    ? 'What should we research in depth?'
-                                    : 'Describe a hypothesis to research…'
+                                companyResearch
+                                    ? 'Enter a company name or website…'
+                                    : deepResearch
+                                      ? 'What should we research in depth?'
+                                      : 'Describe a hypothesis to research…'
                             }
                         />
                     )}

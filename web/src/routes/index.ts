@@ -36,3 +36,8 @@ export const enrichmentSheets = (id?: string) =>
     '/api/enrichment/sheets' + (id ? '/' + encodeURIComponent(id) : '');
 export const enrichmentJobs = (id?: string) =>
     '/api/enrichment/jobs' + (id ? '/' + encodeURIComponent(id) : '');
+
+export const startCompanyWatch = (id: string) =>
+    `/api/runs/${encodeURIComponent(id)}/company-watch`;
+export const companyWatchUpdates = (chat: string) =>
+    `/api/company-watch/updates?chat=${encodeURIComponent(chat)}`;
