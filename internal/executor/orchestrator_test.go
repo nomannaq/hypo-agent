@@ -209,4 +209,7 @@ func TestOrchestratorSeesSupervisorProgress(t *testing.T) {
 	if !strings.Contains(system, "A run listed under Recently finished or whose report is in the conversation is finished.") {
 		t.Fatalf("system prompt lacks the rule for reporting progress:\n%s", system)
 	}
+	if !strings.Contains(system, "Link sources inline on the claims they support") {
+		t.Fatalf("system prompt lacks the inline citation rule:\n%s", system)
+	}
 }

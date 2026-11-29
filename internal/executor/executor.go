@@ -364,7 +364,8 @@ func (r *Runner) Run(c kernel.Ctx, in Input) (agent.State, error) {
 	}
 	if orchestrator {
 		system += "\nUse available tools where they fit. Use search_tools to find browser session controls, ordered research, memory, past chats, or scheduling for the next turn. " +
-			"Use the supervisor progress view and the conversation to report the state of other work. A run listed as running is unfinished. A run listed under Recently finished or whose report is in the conversation is finished. Never say such work is still running or that no findings arrived."
+			"Report other work from the progress view and conversation. A run listed as running is unfinished. A run listed under Recently finished or whose report is in the conversation is finished. Acknowledge findings from finished work. " +
+			"Link sources inline on the claims they support, using short descriptive link text. Skip Sources paragraphs and link dumps. The chat already lists the pages read."
 		if responsive {
 			system += "\nSimple lookups get three web searches or page reads before moving to background research. Use browser-session tools for interactive browser tasks."
 		}

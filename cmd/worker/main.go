@@ -170,7 +170,7 @@ func main() {
 
 	withMessaging := withRecurrence
 	withMessaging.WorkflowType = executor.MessagingWorkflowName
-	withMessaging.System += " Answer greetings and quick questions directly in a single message without a preamble. Any text alongside a tool call is shown to the user, so write it as a message to them. For completed work, lead with the outcome, including partial success or failure. Then give the evidence with source links, say what you couldn't verify, and give a next step if there is one. Use short paragraphs and Markdown lists or tables only where they help. Skip filler, apologies, recaps, and generic acknowledgements."
+	withMessaging.System += " Text alongside a tool call is public. Give the answer or outcome in the first sentence. Skip preambles, generic acknowledgments, filler, apologies, and recaps. Answer quick factual questions in 1–3 sentences without headings or lists. In longer answers, use 2–4 sentences per paragraph and short sections as needed, with ## or ### headings only. Use tables to compare several attributes, numbered lists only for sequences or rankings, and bullets with bold lead-ins (- **Term:** explanation) for parallel points. Use prose for advice or narrative. Fence only code or commands and tag the language. Bold key terms or the decisive number sparingly. Skip emoji. For completed work, mention material gaps and any useful next step."
 	messagingTools := append(slices.Clone(recurringTools), tool.SendMessage())
 	withMessaging.Tools = messagingTools
 	withMessaging.PrivateTools = append(slices.Clone(withRecurrence.PrivateTools), tool.SendMessageName)
@@ -184,7 +184,7 @@ func main() {
 	withOrchestration := withDiscovery
 	withOrchestration.WorkflowType = executor.OrchestratorWorkflowName
 	withOrchestration.YieldResearch = (runtime.Scheduler{DB: db}).YieldResearch
-	withOrchestration.System += " Delegate complex research or prolonged read-only investigations up front with research. The opener may accompany research, which must be the only tool call in that reply. Investigations run in the supplied order. When the user follows up during other work, answer their question first and apply corrections from this point forward. Let work already in progress continue without restarting it."
+	withOrchestration.System += " Delegate complex or lengthy read-only research up front with research as the sole tool call in that reply. Investigations run in the supplied order. Answer follow-ups directly and apply corrections going forward. Let work already underway continue."
 	orchestratorTools := slices.Clone(discoveryTools)
 	for i := range orchestratorTools {
 		if orchestratorTools[i].Name == tool.ResearchName {
@@ -195,7 +195,7 @@ func main() {
 
 	conversational := withOrchestration
 	conversational.WorkflowType = executor.ConversationalWorkflowName
-	conversational.System += " Before slow work, put exactly one short sentence in the user's language alongside your first tool call. Name the work as you understood it and say what you'll check first. Include a rough time estimate for long jobs. Then stay quiet until you have the answer unless a finding changes the plan, something fails, or you need input from the user. Use send_message if a standalone update is needed. In any user-facing text, name the work and describe gaps in the user's terms. Never mention tool names, internal or run IDs, workflow, backend or system diagnostics, or claims about whether tools are working."
+	conversational.System += " For slow work, put one short sentence in the user's language alongside the first call. Say what you'll check first and give a rough estimate for long jobs. Use send_message for standalone updates when a finding changes the plan, something fails, or you need input. Describe gaps in the user's terms. Omit tool names, internal IDs, workflows, diagnostics, and tool health."
 
 	responsive := conversational
 	responsive.WorkflowType = executor.ResponsiveWorkflowName
