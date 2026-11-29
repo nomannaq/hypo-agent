@@ -32,12 +32,14 @@ type Schedule struct {
 	Repeat         Recurrence     `json:"repeat"`
 	StartsAt       time.Time      `json:"starts_at"`
 	LastOccurrence *Occurrence    `json:"last_occurrence,omitempty"`
+	CompanyWatch   bool           `json:"company_watch,omitempty"`
 }
 
 type Occurrence struct {
 	ScheduledFor time.Time      `json:"scheduled_for"`
 	Status       ScheduleStatus `json:"status"`
 	Reason       string         `json:"reason,omitempty"`
+	WatchOutcome string         `json:"watch_outcome,omitempty"`
 }
 
 type scheduleArgs struct {
@@ -151,9 +153,9 @@ func (s Scheduler) createSchedule(ctx context.Context, runID, key string, args s
 		WHERE schedules.user_id = EXCLUDED.user_id AND schedules.conversation_id = EXCLUDED.conversation_id
 		RETURNING id,conversation_id,prompt,fire_at,timezone,status,run_id,repeat,starts_at
 	)
-	SELECT id,conversation_id,prompt,fire_at,timezone,status,COALESCE(run_id,''),repeat,starts_at,NULL::jsonb FROM inserted
+	SELECT id,conversation_id,prompt,fire_at,timezone,status,COALESCE(run_id,''),repeat,starts_at,NULL::jsonb,false FROM inserted
 	UNION ALL
-	SELECT id,conversation_id,prompt,fire_at,timezone,status,COALESCE(run_id,''),repeat,starts_at,NULL::jsonb FROM schedules
+	SELECT id,conversation_id,prompt,fire_at,timezone,status,COALESCE(run_id,''),repeat,starts_at,NULL::jsonb,false FROM schedules
 	WHERE source_key=$4 AND user_id=$2 AND conversation_id=$3 AND NOT EXISTS (SELECT 1 FROM inserted)`,
 		"sched-"+rand.Text(), owner, chat, key, task, at, args.Timezone, SchedulePending.String(), input, args.Repeat.String())
 	entry, err := scanScheduleData(row)
@@ -171,7 +173,7 @@ func scanScheduleData(row pgx.Row) (Schedule, error) {
 	var entry Schedule
 	var status, repeat string
 	if err := row.Scan(&entry.ID, &entry.ConversationID, &entry.Prompt, &entry.FireAt, &entry.Timezone, &status,
-		&entry.RunID, &repeat, &entry.StartsAt, &entry.LastOccurrence); err != nil {
+		&entry.RunID, &repeat, &entry.StartsAt, &entry.LastOccurrence, &entry.CompanyWatch); err != nil {
 		return Schedule{}, err
 	}
 	if err := entry.Status.UnmarshalText([]byte(status)); err != nil {
@@ -184,9 +186,15 @@ func (s Scheduler) ListSchedules(ctx context.Context, owner int64) ([]Schedule, 
 	rows, err := s.DB.Query(ctx, `SELECT s.id,s.conversation_id,s.prompt,s.fire_at,s.timezone,s.status,
 		COALESCE(s.run_id, (SELECT o.run_id FROM schedule_occurrences o WHERE o.schedule_id=s.id AND o.run_id IS NOT NULL
 			ORDER BY o.scheduled_for DESC LIMIT 1), ''),s.repeat,s.starts_at,
-		(SELECT jsonb_build_object('scheduled_for',o.scheduled_for,'status',o.status,'reason',COALESCE(o.reason,''))
-			FROM schedule_occurrences o WHERE o.schedule_id=s.id ORDER BY o.scheduled_for DESC LIMIT 1)
-		FROM schedules s WHERE s.user_id=$1 ORDER BY (s.status='pending') DESC, s.fire_at DESC, s.id`, owner)
+		(SELECT jsonb_build_object('scheduled_for',o.scheduled_for,'status',o.status,'reason',COALESCE(o.reason,''),
+			'watch_outcome',CASE WHEN convert_from(s.workflow_input,'UTF8')::jsonb->>'workflow'=$2 THEN
+				CASE WHEN r.status='succeeded' THEN COALESCE(convert_from(a.data,'UTF8')::jsonb->>'outcome','')
+					ELSE COALESCE(r.status,'') END ELSE '' END)
+			FROM schedule_occurrences o LEFT JOIN agent_runs r ON r.id=o.run_id
+			LEFT JOIN run_artifacts a ON a.key=o.run_id||$3
+			WHERE o.schedule_id=s.id ORDER BY o.scheduled_for DESC LIMIT 1),
+		COALESCE(convert_from(s.workflow_input,'UTF8')::jsonb->>'workflow'=$2,false)
+		FROM schedules s WHERE s.user_id=$1 ORDER BY (s.status='pending') DESC, s.fire_at DESC, s.id`, owner, executor.CompanyWatchWorkflowV1, executor.CompanyWatchResultKey)
 	if err != nil {
 		return nil, err
 	}
@@ -200,7 +208,7 @@ func (s Scheduler) CancelSchedule(ctx context.Context, owner int64, id string) (
 		return Schedule{}, err
 	}
 	defer tx.Rollback(ctx)
-	entry, err := scanScheduleData(tx.QueryRow(ctx, `SELECT id,conversation_id,prompt,fire_at,timezone,status,COALESCE(run_id,''),repeat,starts_at,NULL::jsonb
+	entry, err := scanScheduleData(tx.QueryRow(ctx, `SELECT id,conversation_id,prompt,fire_at,timezone,status,COALESCE(run_id,''),repeat,starts_at,NULL::jsonb,false
 		FROM schedules WHERE id=$1 AND user_id=$2 FOR UPDATE`, id, owner))
 	if err != nil {
 		return Schedule{}, err

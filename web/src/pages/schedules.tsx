@@ -15,10 +15,19 @@ type Schedule = {
     timezone: string;
     status: 'pending' | 'fired' | 'missed' | 'cancelled';
     run_id?: string;
+    company_watch?: boolean;
     repeat: 'once' | 'daily' | 'weekly';
     last_occurrence?: {
         status: 'fired' | 'missed';
         reason?: 'expired' | 'overlap';
+        watch_outcome?:
+            | 'baseline'
+            | 'quiet'
+            | 'changed'
+            | 'failed'
+            | 'queued'
+            | 'starting'
+            | 'running';
     };
 };
 
@@ -35,8 +44,22 @@ const frequencies: Record<Schedule['repeat'], string> = {
     weekly: 'Weekly',
 };
 
+const watchLabels = {
+    baseline: 'Baseline recorded',
+    quiet: 'No new verified personnel changes',
+    changed: 'Personnel changes posted',
+    failed: 'Check failed',
+    queued: 'Check queued',
+    starting: 'Check starting',
+    running: 'Check in progress',
+};
+
 const chatLink = (entry: Schedule) =>
-    agentChat(entry.conversation_id) + (entry.run_id ? `#${entry.run_id}` : '');
+    agentChat(entry.conversation_id) +
+    (entry.run_id &&
+    (!entry.company_watch || entry.last_occurrence?.watch_outcome === 'changed')
+        ? `#${entry.run_id}`
+        : '');
 
 export default function Schedules({ schedules }: { schedules: Schedule[] }) {
     const [cancelling, setCancelling] = useState<string>();
@@ -128,15 +151,27 @@ export default function Schedules({ schedules }: { schedules: Schedule[] }) {
                                             : 'Last occurrence missed its delivery window.'}
                                     </p>
                                 )}
+                                {entry.last_occurrence?.watch_outcome && (
+                                    <p className="text-sm text-muted-foreground">
+                                        {
+                                            watchLabels[
+                                                entry.last_occurrence
+                                                    .watch_outcome
+                                            ]
+                                        }
+                                    </p>
+                                )}
                                 <Link
                                     href={chatLink(entry)}
                                     className="text-sm underline"
                                 >
-                                    {entry.run_id
-                                        ? entry.repeat === 'once'
-                                            ? 'View run'
-                                            : 'View latest run'
-                                        : 'Open chat'}
+                                    {entry.company_watch
+                                        ? 'Open chat'
+                                        : entry.run_id
+                                          ? entry.repeat === 'once'
+                                              ? 'View run'
+                                              : 'View latest run'
+                                          : 'Open chat'}
                                 </Link>
                             </div>
                             {entry.status === 'pending' && (
@@ -146,7 +181,9 @@ export default function Schedules({ schedules }: { schedules: Schedule[] }) {
                                     disabled={!!cancelling}
                                     onClick={() => cancel(entry)}
                                 >
-                                    Cancel
+                                    {entry.company_watch
+                                        ? 'Stop watching'
+                                        : 'Cancel'}
                                 </Button>
                             )}
                         </li>
