@@ -59,6 +59,7 @@ func childEventsTestServer(t *testing.T) *server {
 		"20261122015600_conversation_run_lanes.sql",
 		"20261122015700_run_cancellation.sql",
 		"20261122020000_run_child_events.sql",
+		"20261129160500_enrichment_sheets.sql",
 	} {
 		sql, err := db.Migrations.ReadFile("migrations/" + migration)
 		if err != nil {

@@ -43,8 +43,9 @@ func TestEnrichmentPreviewAndRetryRoutes(t *testing.T) {
 		!strings.Contains(w.Body.String(), "One,2001,https://example.org") || !strings.Contains(w.Header().Get("Content-Disposition"), "attachment") {
 		t.Fatalf("CSV export failed: %d %s", w.Code, w.Body)
 	}
-	if w := get(1, s.enrichmentInfo); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"retryable":true`) {
-		t.Fatalf("failed rows should be retryable: %d %s", w.Code, w.Body)
+	if w := get(1, s.enrichmentInfo); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"retryable":true`) ||
+		!strings.Contains(w.Body.String(), `"value":"2001"`) {
+		t.Fatalf("result should include cells and retry eligibility: %d %s", w.Code, w.Body)
 	}
 
 	retry := runRequest{ConversationID: "chat", RequestID: "original-client-id", Enrichment: true, EnrichmentRetry: "root"}
@@ -77,5 +78,82 @@ func TestEnrichmentPreviewAndRetryRoutes(t *testing.T) {
 	s.enrichmentPreview(w, httptest.NewRequest("POST", "/api/enrichment/preview", strings.NewReader(`{"text":"Company\tFounded\nOne\t"}`)))
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `["One",""]`) {
 		t.Fatalf("TSV preview failed: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestStandaloneEnrichmentAdmission(t *testing.T) {
+	s := childEventsTestServer(t)
+	s.scheduler = runtime.Scheduler{DB: s.db}
+	ctx := t.Context()
+	start := func() runtime.Receipt {
+		t.Helper()
+		r := httptest.NewRequest("POST", "/api/enrichment", strings.NewReader(`{"request_id":"sheet-request","prompt":"Domain,Founded\nexample.org,","column_order":[1,0],"selection":{"mode":"fill"}}`))
+		r = r.WithContext(context.WithValue(ctx, userKey{}, &user{ID: 1}))
+		w := httptest.NewRecorder()
+		s.startEnrichment(w, r)
+		var receipt runtime.Receipt
+		if w.Code != http.StatusAccepted || json.Unmarshal(w.Body.Bytes(), &receipt) != nil ||
+			receipt.ID == "" || receipt.ConversationID != "" {
+			t.Fatalf("standalone admission: %d %s", w.Code, w.Body)
+		}
+		return receipt
+	}
+	first := start()
+	var detached bool
+	if err := s.db.QueryRow(ctx, "SELECT conversation_id IS NULL FROM agent_runs WHERE id = $1", first.ID).Scan(&detached); err != nil || !detached {
+		t.Fatalf("standalone run linked to a conversation: %v", err)
+	}
+	if second := start(); second.ID != first.ID {
+		t.Fatalf("standalone retry created another run: %+v", second)
+	}
+	for _, owner := range []int64{1, 2} {
+		r := httptest.NewRequest("GET", "/api/enrichment/jobs/"+first.ID, nil)
+		r.SetPathValue("id", first.ID)
+		r = r.WithContext(context.WithValue(ctx, userKey{}, &user{ID: owner}))
+		w := httptest.NewRecorder()
+		s.openEnrichmentJob(w, r)
+		if owner == 1 && (w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"column_order":[1,0]`)) {
+			t.Fatalf("owner could not restore the job and column order: %d %s", w.Code, w.Body)
+		}
+		if owner == 2 && w.Code != http.StatusNotFound {
+			t.Fatalf("another user could open the job: %d", w.Code)
+		}
+	}
+	in := runRequest{RequestID: "sheet-request", Enrichment: true, Prompt: "Domain,Founded\nexample.org,"}
+	if _, err := s.admitRun(ctx, 1, in); !errors.Is(err, runtime.ErrRequestConflict) {
+		t.Fatalf("standalone request reused as a chat run: %v", err)
+	}
+	in.standalone, in.ConversationID = true, "chat"
+	if _, err := s.admitRun(ctx, 1, in); !errors.Is(err, errInvalidRun) {
+		t.Fatalf("standalone request accepted a chat ID: %v", err)
+	}
+}
+
+func TestEnrichmentSheetsAreOwnerScopedAndRevisionChecked(t *testing.T) {
+	s := childEventsTestServer(t)
+	const document = `"document":{"table":{"headers":["Name","Role"],"rows":[["Example",""]]},"identifier":0}`
+	call := func(owner int64, handler http.HandlerFunc, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest("PUT", "/api/enrichment/sheets/sheet", strings.NewReader(body))
+		r.SetPathValue("id", "sheet")
+		r = r.WithContext(context.WithValue(t.Context(), userKey{}, &user{ID: owner}))
+		w := httptest.NewRecorder()
+		handler(w, r)
+		return w
+	}
+	if w := call(1, s.saveEnrichmentSheet, `{"title":"Test sheet","revision":0,`+document+`}`); w.Code != http.StatusOK {
+		t.Fatalf("save failed: %d %s", w.Code, w.Body)
+	}
+	if w := call(2, s.openEnrichmentSheet, ""); w.Code != http.StatusNotFound {
+		t.Fatalf("another user accessed sheet: %d", w.Code)
+	}
+	if w := call(1, s.openEnrichmentSheet, ""); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"Example"`) {
+		t.Fatalf("open failed: %d %s", w.Code, w.Body)
+	}
+	if w := call(1, s.saveEnrichmentSheet, `{"title":"Updated","revision":1,`+document+`}`); w.Code != http.StatusOK {
+		t.Fatalf("update failed: %d %s", w.Code, w.Body)
+	}
+	if w := call(1, s.saveEnrichmentSheet, `{"title":"Stale","revision":1,`+document+`}`); w.Code != http.StatusConflict {
+		t.Fatalf("a stale save overwrote the latest sheet: %d", w.Code)
 	}
 }
