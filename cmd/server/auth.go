@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -90,7 +91,11 @@ func (s *server) startSession(w http.ResponseWriter, r *http.Request, userID int
 
 func (s *server) endSession(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(sessionCookie); err == nil {
-		s.db.Exec(r.Context(), `DELETE FROM sessions WHERE token_hash = $1`, tokenHash(c.Value))
+		// The cookie is cleared regardless; a failed delete would leave the
+		// token valid server-side, so it must not pass silently.
+		if _, err := s.db.Exec(r.Context(), `DELETE FROM sessions WHERE token_hash = $1`, tokenHash(c.Value)); err != nil {
+			log.Printf("logout: deleting session: %v", err)
+		}
 	}
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Path: "/", MaxAge: -1})
 }
@@ -144,7 +149,7 @@ func (s *server) authOnly(h http.HandlerFunc) http.HandlerFunc {
 func (s *server) guestOnly(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if currentUser(r) != nil {
-			s.app.Redirect(w, r, "/dashboard")
+			s.app.Redirect(w, r, "/agent")
 			return
 		}
 		h(w, r)
@@ -175,7 +180,7 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	s.app.Redirect(w, r, "/dashboard")
+	s.app.Redirect(w, r, "/agent")
 }
 
 func (s *server) register(w http.ResponseWriter, r *http.Request) {
@@ -214,7 +219,7 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	s.app.Redirect(w, r, "/dashboard")
+	s.app.Redirect(w, r, "/agent")
 }
 
 func (s *server) logout(w http.ResponseWriter, r *http.Request) {

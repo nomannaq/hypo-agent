@@ -2,7 +2,6 @@
 
 @import 'tw-animate-css';
 
-
 @custom-variant dark (&:is(.dark *));
 
 @theme {
@@ -137,5 +136,356 @@
 
     body {
         @apply bg-background text-foreground;
+    }
+}
+
+/* beUI (beui.dev/theme.css) — only the tokens the kit doesn't already define.
+   The kit's palette (background, primary, border, ...) stays as is. */
+:root {
+    --border-strong: oklch(15% 0 0 / 0.12);
+    --accent-fg: oklch(15% 0 0);
+    --neon: oklch(80% 0.22 145);
+    --violet: oklch(68% 0.22 295);
+    --danger: oklch(62% 0.22 25);
+    --success: oklch(70% 0.18 155);
+    --warning: oklch(78% 0.18 75);
+    --glass-bg: oklch(99% 0 0 / 0.55);
+    --glass-border: oklch(15% 0 0 / 0.08);
+    --glass-strong-bg: rgb(255 255 255 / 0.7);
+    --glass-thin-bg: rgb(255 255 255 / 0.45);
+}
+
+.dark {
+    --border-strong: rgb(255 255 255 / 0.1);
+    --accent-fg: #151515;
+    --glass-bg: rgb(28 28 28 / 0.55);
+    --glass-border: rgb(255 255 255 / 0.08);
+    --glass-strong-bg: rgb(28 28 28 / 0.6);
+    --glass-thin-bg: rgb(21 21 21 / 0.45);
+}
+
+@theme inline {
+    --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+    --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+    --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+
+    --color-border-strong: var(--border-strong);
+    --color-neon: var(--neon);
+    --color-violet: var(--violet);
+    --color-danger: var(--danger);
+    --color-success: var(--success);
+    --color-warning: var(--warning);
+}
+
+@theme {
+    --animate-marquee: marquee 30s linear infinite;
+    --animate-marquee-vertical: marquee-vertical 30s linear infinite;
+    --animate-shimmer: shimmer 2.5s linear infinite;
+
+    @keyframes marquee {
+        from {
+            transform: translateX(0);
+        }
+        to {
+            transform: translateX(calc(-100% - var(--gap, 1rem)));
+        }
+    }
+    @keyframes marquee-vertical {
+        from {
+            transform: translateY(0);
+        }
+        to {
+            transform: translateY(calc(-100% - var(--gap, 1rem)));
+        }
+    }
+    @keyframes shimmer {
+        from {
+            background-position: 200% 0;
+        }
+        to {
+            background-position: -200% 0;
+        }
+    }
+}
+
+@layer utilities {
+    .scrollbar-hide::-webkit-scrollbar {
+        display: none;
+    }
+    .scrollbar-hide {
+        scrollbar-width: none;
+    }
+
+    .mask-radial-fade {
+        mask-image: radial-gradient(
+            ellipse at center,
+            black 40%,
+            transparent 75%
+        );
+    }
+    .mask-b-fade {
+        mask-image: linear-gradient(to bottom, black 60%, transparent);
+    }
+
+    .glass {
+        background: var(--glass-bg);
+        backdrop-filter: blur(20px) saturate(160%);
+        border: 1px solid var(--glass-border);
+        box-shadow:
+            0 1px 0 0 rgb(255 255 255 / 0.06) inset,
+            0 24px 60px -24px rgb(0 0 0 / 0.45);
+    }
+    .glass-strong {
+        background: var(--glass-strong-bg);
+        backdrop-filter: blur(16px);
+    }
+    .glass-thin {
+        background: var(--glass-thin-bg);
+        backdrop-filter: blur(12px);
+        border: 1px solid var(--glass-border);
+    }
+}
+
+.chat-column {
+    --reply-measure: 75ch;
+    inline-size: 100%;
+    max-inline-size: clamp(48rem, 78cqi, 68rem);
+    margin-inline: auto;
+}
+
+.assistant-row {
+    /* Beyond the reading measure, keep equal space for the avatar and its gap. */
+    --reply-inset: max(0px, (100cqi - var(--reply-measure)) / 2 - 2.5rem);
+    padding-inline: var(--reply-inset);
+}
+
+.chat-user {
+    padding-inline-end: max(0px, (100cqi - var(--reply-measure)) / 2);
+}
+
+.assistant-prose {
+    color: color-mix(in oklab, var(--foreground) 94%, var(--background));
+    font-size: 1rem;
+    line-height: 1.7;
+    overflow-wrap: anywhere;
+}
+
+.assistant-prose > :not(.assistant-table, .assistant-code) {
+    max-inline-size: var(--reply-measure, 75ch);
+}
+
+.assistant-prose > :is(.assistant-table, .assistant-code) {
+    margin-inline: calc(-1 * var(--reply-inset, 0px));
+}
+
+.assistant-prose > * + *,
+.assistant-prose :is(blockquote, li) > * + * {
+    margin-block-start: 0.9em;
+}
+
+.assistant-prose :is(h1, h2, h3, h4, h5, h6) {
+    color: var(--foreground);
+    font-weight: 650;
+    line-height: 1.3;
+    letter-spacing: -0.015em;
+}
+
+.assistant-prose :is(h1, h2, h3):not(:first-child) {
+    margin-block-start: 1.5em;
+}
+
+.assistant-prose :is(h1, h2, h3, h4, h5, h6) + * {
+    margin-block-start: 0.5em;
+}
+
+.assistant-prose :is(h1, h2) {
+    font-size: 1.125em;
+}
+
+.assistant-prose h3 {
+    font-size: 1em;
+}
+
+.assistant-prose :is(ul, ol) {
+    padding-inline-start: 1.5em;
+}
+
+.assistant-prose ul {
+    list-style-type: disc;
+}
+
+.assistant-prose ul ul {
+    list-style-type: circle;
+}
+
+.assistant-prose ol {
+    list-style-type: decimal;
+}
+
+.assistant-prose li::marker {
+    color: var(--muted-foreground);
+}
+
+.assistant-prose li + li,
+.assistant-prose li > :is(ol, ul):not(:first-child) {
+    margin-block-start: 0.35em;
+}
+
+.assistant-prose .task-list-item {
+    list-style: none;
+}
+
+.assistant-prose .task-list-item > input {
+    margin-inline-end: 0.35em;
+}
+
+.assistant-prose a {
+    color: var(--color-blue-700);
+    font-weight: 500;
+    text-decoration: underline;
+    text-decoration-color: color-mix(in oklab, currentColor 40%, transparent);
+    text-decoration-thickness: 1px;
+    text-underline-offset: 0.25em;
+}
+
+.dark .assistant-prose a {
+    color: var(--color-blue-400);
+}
+
+.assistant-prose a:hover {
+    text-decoration-color: currentColor;
+}
+
+.assistant-prose :is(a, button, [tabindex]):focus-visible {
+    outline: 2px solid var(--muted-foreground);
+    outline-offset: 2px;
+}
+
+.assistant-prose blockquote {
+    border-inline-start: 2px solid var(--border-strong);
+    padding-inline-start: 1em;
+    color: var(--muted-foreground);
+}
+
+.assistant-prose strong {
+    color: var(--foreground);
+    font-weight: 650;
+}
+
+.assistant-prose hr {
+    border-color: var(--border-strong);
+}
+
+.assistant-prose code {
+    font-family: var(--font-mono);
+    font-size: 0.875em;
+}
+
+.assistant-prose :not(pre) > code {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--muted);
+    padding: 0.12em 0.32em;
+    box-decoration-break: clone;
+}
+
+.assistant-prose :is(.assistant-code, .assistant-table) {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+}
+
+.assistant-code {
+    background: var(--card);
+}
+
+.assistant-code-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    border-block-end: 1px solid var(--border);
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+    background: color-mix(in oklab, var(--muted) 60%, var(--card));
+    padding: 0.35rem 0.75rem;
+    color: var(--muted-foreground);
+    font-size: 0.8rem;
+}
+
+.assistant-code-bar button {
+    flex: none;
+    border-radius: var(--radius-sm);
+    padding: 0.2em 0.55em;
+    cursor: pointer;
+}
+
+.assistant-code-bar button:hover {
+    background: var(--muted);
+    color: var(--foreground);
+}
+
+.assistant-code pre {
+    overflow-x: auto;
+    padding: 0.85rem 1rem;
+    line-height: 1.55;
+    overflow-wrap: normal;
+}
+
+.assistant-table table {
+    min-inline-size: 100%;
+    border-collapse: collapse;
+    font-size: 0.925em;
+    font-variant-numeric: tabular-nums;
+}
+
+.assistant-table :is(th, td) {
+    padding: 0.55em 0.85em;
+    text-align: start;
+    vertical-align: top;
+    overflow-wrap: normal;
+}
+
+.assistant-table th {
+    background: var(--muted);
+    font-weight: 650;
+}
+
+.assistant-table :is(thead + tbody tr:first-child, tbody tr + tr) {
+    border-block-start: 1px solid var(--border);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .assistant-prose[data-live] > * {
+        animation: assistant-block-in 300ms var(--ease-out) 180ms backwards;
+    }
+
+    .assistant-prose[data-live] > :nth-child(1) {
+        animation-delay: 0ms;
+    }
+
+    .assistant-prose[data-live] > :nth-child(2) {
+        animation-delay: 30ms;
+    }
+
+    .assistant-prose[data-live] > :nth-child(3) {
+        animation-delay: 60ms;
+    }
+
+    .assistant-prose[data-live] > :nth-child(4) {
+        animation-delay: 90ms;
+    }
+
+    .assistant-prose[data-live] > :nth-child(5) {
+        animation-delay: 120ms;
+    }
+
+    .assistant-prose[data-live] > :nth-child(6) {
+        animation-delay: 150ms;
+    }
+}
+
+@keyframes assistant-block-in {
+    from {
+        opacity: 0;
+        transform: translateY(5px);
     }
 }

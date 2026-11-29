@@ -21,8 +21,6 @@ export default function Profile() {
         <>
             <Head title="Profile settings" />
 
-            <h1 className="sr-only">Profile settings</h1>
-
             <div className="space-y-6">
                 <Heading
                     variant="small"
@@ -44,7 +42,7 @@ export default function Profile() {
 
                                 <Input
                                     id="name"
-                                    className="mt-1 block w-full"
+                                    className="w-full"
                                     defaultValue={auth.user.name}
                                     name="name"
                                     required
@@ -52,10 +50,7 @@ export default function Profile() {
                                     placeholder="Full name"
                                 />
 
-                                <InputError
-                                    className="mt-2"
-                                    message={errors.name}
-                                />
+                                <InputError message={errors.name} />
                             </div>
 
                             <div className="grid gap-2">
@@ -64,7 +59,7 @@ export default function Profile() {
                                 <Input
                                     id="email"
                                     type="email"
-                                    className="mt-1 block w-full"
+                                    className="w-full"
                                     defaultValue={auth.user.email}
                                     name="email"
                                     required
@@ -72,10 +67,7 @@ export default function Profile() {
                                     placeholder="Email address"
                                 />
 
-                                <InputError
-                                    className="mt-2"
-                                    message={errors.email}
-                                />
+                                <InputError message={errors.email} />
                             </div>
 
                             <div className="flex items-center gap-4">
