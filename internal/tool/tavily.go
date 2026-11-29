@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const tavilyEndpoint = "https://api.tavily.com"
@@ -91,6 +92,42 @@ func (s Searcher) extract(ctx context.Context, rawURL string) (string, error) {
 		return s.Cache(ctx, "extract|"+rawURL, fetch)
 	}
 	return fetch()
+}
+
+// EnrichmentEvidence checks the cited page for the entity and the claimed match.
+func (s Searcher) EnrichmentEvidence(ctx context.Context, rawURL, entity, match string) (bool, error) {
+	return s.VerifyEnrichmentClaim(ctx, rawURL, entity, match, "", "")
+}
+
+// VerifyEnrichmentClaim verifies a quoted value and any supplied identity terms
+// against content extracted independently of the research response.
+func (s Searcher) VerifyEnrichmentClaim(ctx context.Context, rawURL, entity, employer, value, excerpt string) (bool, error) {
+	if err := checkURL(rawURL); err != nil {
+		return false, nil
+	}
+	page, err := s.extract(ctx, rawURL)
+	if err != nil {
+		return false, ctx.Err()
+	}
+	_, body, _ := strings.Cut(page, "\n\n")
+	pageWords := enrichmentWords(body)
+	for _, term := range []string{entity, employer, excerpt} {
+		if term != "" && !containsEnrichmentWords(pageWords, term) {
+			return false, nil
+		}
+	}
+	return value == "" || containsEnrichmentWords(enrichmentWords(excerpt), value), nil
+}
+
+func enrichmentWords(text string) string {
+	return strings.Join(strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsNumber(r)
+	}), " ")
+}
+
+func containsEnrichmentWords(text, term string) bool {
+	term = enrichmentWords(term)
+	return term != "" && strings.Contains(" "+text+" ", " "+term+" ")
 }
 
 func extractTitle(content, rawURL string) string {
