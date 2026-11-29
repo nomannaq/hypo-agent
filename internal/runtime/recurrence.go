@@ -112,6 +112,12 @@ func advanceRecurring(ctx context.Context, tx pgx.Tx, id, chat string, owner int
 		outcome, reason = ScheduleMissed, "overlap"
 	default:
 		runID = fmt.Sprintf("run-%s-%d", id, fireAt.UnixMicro())
+		if input.Workflow == executor.CompanyWatchWorkflowV1 && input.CompanyWatch != nil {
+			watch := *input.CompanyWatch
+			watch.ScheduleID, watch.Through = id, fireAt
+			input.CompanyWatch = &watch
+			chat = ""
+		}
 		_, err := admitRun(ctx, tx, Request{ID: runID, Owner: owner, ConversationID: chat, Input: input})
 		if errors.Is(err, ErrQueueFull) {
 			return deferSchedule(ctx, tx, id)

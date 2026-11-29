@@ -94,7 +94,8 @@ func admitRun(ctx context.Context, tx pgx.Tx, req Request) (Receipt, error) {
 				}
 			}
 			modeChanged := executor.IsDeepResearchWorkflow(accepted.Workflow) != executor.IsDeepResearchWorkflow(req.Input.Workflow) ||
-				executor.IsEnrichmentWorkflow(accepted.Workflow) != executor.IsEnrichmentWorkflow(req.Input.Workflow)
+				executor.IsEnrichmentWorkflow(accepted.Workflow) != executor.IsEnrichmentWorkflow(req.Input.Workflow) ||
+				(accepted.Workflow == executor.CompanyResearchWorkflowV1) != (req.Input.Workflow == executor.CompanyResearchWorkflowV1)
 			linked := req.ConversationID != "" || req.NewConversationID != ""
 			enrichmentScopeChanged := executor.IsEnrichmentWorkflow(req.Input.Workflow) && linked != (existing.ConversationID != "")
 			if modeChanged || enrichmentScopeChanged || prompt != req.Input.Prompt ||
@@ -168,7 +169,7 @@ func admitRun(ctx context.Context, tx pgx.Tx, req Request) (Receipt, error) {
 	receipt := Receipt{ID: req.ID, ConversationID: chat}
 	err = tx.QueryRow(ctx, `INSERT INTO agent_runs (id, user_id, conversation_id, request_id, status, prompt, workflow_input, background_research)
 		VALUES ($1, $2, NULLIF($3, ''), NULLIF($4, ''), $5, $6, $7, $8) RETURNING created_at`,
-		req.ID, owner, chat, req.RequestID, status.String(), req.Input.Prompt, input, executor.IsDeepResearchWorkflow(req.Input.Workflow) || executor.IsScheduledWorkflow(req.Input.Workflow) || executor.IsEnrichmentWorkflow(req.Input.Workflow)).Scan(&receipt.CreatedAt)
+		req.ID, owner, chat, req.RequestID, status.String(), req.Input.Prompt, input, executor.IsDeepResearchWorkflow(req.Input.Workflow) || executor.IsScheduledWorkflow(req.Input.Workflow) || executor.IsEnrichmentWorkflow(req.Input.Workflow) || req.Input.Workflow == executor.CompanyResearchWorkflowV1).Scan(&receipt.CreatedAt)
 	if err != nil {
 		return Receipt{}, err
 	}
@@ -262,7 +263,7 @@ func (s Scheduler) claim(ctx context.Context) (string, []byte, error) {
 				return "", nil, err
 			}
 		}
-		if !executor.IsScheduledWorkflow(request.Workflow) && !executor.IsEnrichmentWorkflow(request.Workflow) {
+		if !executor.IsScheduledWorkflow(request.Workflow) && !executor.IsEnrichmentWorkflow(request.Workflow) && request.Workflow != executor.CompanyResearchWorkflowV1 {
 			history, active, queued, err := chatHistory(ctx, tx, chat, ordinal, executor.IsOrchestratorWorkflow(request.Workflow))
 			if err != nil {
 				return "", nil, err

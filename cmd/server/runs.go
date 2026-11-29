@@ -37,6 +37,7 @@ type runRequest struct {
 	RequestID           string                        `json:"request_id"`
 	Prompt              string                        `json:"prompt"`
 	DeepResearch        bool                          `json:"deep_research"`
+	CompanyResearch     bool                          `json:"company_research"`
 	Enrichment          bool                          `json:"enrichment"`
 	EnrichmentRetry     string                        `json:"enrichment_retry,omitempty"`
 	DiscoveredRows      []int                         `json:"discovered_rows,omitempty"`
@@ -67,6 +68,13 @@ func (s *server) admitRun(ctx context.Context, owner int64, in runRequest) (runt
 	}
 	if len(in.DiscoveredRows) > executor.MaxEnrichmentRows || ((len(in.DiscoveredRows) > 0 || len(in.ColumnOrder) > 0 || in.EnrichmentSelection != nil) && !in.standalone) {
 		return runtime.Receipt{}, errInvalidRun
+	}
+	if in.CompanyResearch {
+		if in.DeepResearch || in.Enrichment || in.standalone || in.Messages != nil || len(in.InitialHistory) != 0 {
+			return runtime.Receipt{}, errInvalidRun
+		}
+		req.Input.Workflow = executor.CompanyResearchWorkflowV1
+		req.Input.Skills = nil
 	}
 	if in.EnrichmentRetry != "" {
 		if !in.Enrichment || in.ConversationID == "" || len(in.EnrichmentRetry) > 64 {
@@ -214,7 +222,7 @@ func (s *server) startWorkflow(ctx context.Context, id string, input []byte) err
 	switch workflowName {
 	case "":
 		workflowName = executor.WorkflowName
-	case executor.MemoryWorkflowName, executor.SkillsWorkflowName, executor.SchedulingWorkflowName, executor.ScheduledWorkflowName, executor.RecurringWorkflowName, executor.MessagingWorkflowName, executor.DiscoveryWorkflowName, executor.DeepResearchWorkflowName, executor.DeepResearchWorkflowV2, executor.DeepResearchWorkflowV3, executor.DeepResearchWorkflowV4, executor.OrchestratorWorkflowName, executor.ConversationalWorkflowName, executor.ResponsiveWorkflowName, executor.ScheduledWorkflowV2, executor.EnrichmentWorkflowName, executor.EnrichmentWorkflowV2, executor.EnrichmentWorkflowV3, executor.EnrichmentWorkflowV4, executor.EnrichmentWorkflowV5:
+	case executor.MemoryWorkflowName, executor.SkillsWorkflowName, executor.SchedulingWorkflowName, executor.ScheduledWorkflowName, executor.RecurringWorkflowName, executor.MessagingWorkflowName, executor.DiscoveryWorkflowName, executor.DeepResearchWorkflowName, executor.DeepResearchWorkflowV2, executor.DeepResearchWorkflowV3, executor.DeepResearchWorkflowV4, executor.OrchestratorWorkflowName, executor.ConversationalWorkflowName, executor.ResponsiveWorkflowName, executor.ScheduledWorkflowV2, executor.EnrichmentWorkflowName, executor.EnrichmentWorkflowV2, executor.EnrichmentWorkflowV3, executor.EnrichmentWorkflowV4, executor.EnrichmentWorkflowV5, executor.CompanyResearchWorkflowV1, executor.CompanyWatchWorkflowV1:
 	default:
 		return fmt.Errorf("unknown workflow type %q", workflowName)
 	}

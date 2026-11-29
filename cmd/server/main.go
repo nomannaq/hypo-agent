@@ -96,6 +96,8 @@ func main() {
 	mux.HandleFunc("DELETE /api/schedules/{id}", s.authOnly(s.cancelSchedule))
 	mux.HandleFunc("GET /api/chat/socket", s.chatSocket)
 	mux.HandleFunc("POST /api/runs", s.authOnly(s.startRun))
+	mux.HandleFunc("POST /api/runs/{id}/company-watch", s.authOnly(s.startCompanyWatch))
+	mux.HandleFunc("GET /api/company-watch/updates", s.authOnly(s.companyWatchUpdates))
 	mux.HandleFunc("POST /api/enrichment", s.authOnly(s.startEnrichment))
 	mux.HandleFunc("GET /api/enrichment/sheets", s.authOnly(s.listEnrichmentSheets))
 	mux.HandleFunc("GET /api/enrichment/sheets/{id}", s.authOnly(s.openEnrichmentSheet))
@@ -154,7 +156,7 @@ func (s *server) render(w http.ResponseWriter, r *http.Request, component string
 			s.fail(w, err)
 			return
 		}
-		props = append(props, inertia.Props{"conversations": chats})
+		r = r.WithContext(inertia.SetProp(r.Context(), "conversations", chats))
 	}
 	if err := s.app.Render(w, r, component, props...); err != nil {
 		s.fail(w, err)
