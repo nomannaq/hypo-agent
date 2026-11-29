@@ -1,13 +1,15 @@
 package main
 
 import (
-	"encoding/json"
 	"net/http"
+	"regexp"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	inertia "github.com/romsar/gonertia/v2"
 
+	"nomanqureshi.dev/hpyo-agent/internal/agent"
 	"nomanqureshi.dev/hpyo-agent/internal/executor"
 	"nomanqureshi.dev/hpyo-agent/internal/runtime"
 )
@@ -18,16 +20,67 @@ type conversationLink struct {
 }
 
 type chatRun struct {
-	ID                 string          `json:"id"`
-	Prompt             string          `json:"prompt"`
-	Events             json.RawMessage `json:"events"`
-	Failure            string          `json:"failure"`
-	Status             runtime.Status  `json:"status"`
-	Scheduled          bool            `json:"scheduled,omitempty"`
-	DeepResearch       bool            `json:"deep_research,omitempty"`
-	BackgroundResearch bool            `json:"background_research,omitempty"`
-	CreatedAt          string          `json:"created_at,omitempty"`
-	FinishedAt         string          `json:"finished_at,omitempty"`
+	ID                 string           `json:"id"`
+	Prompt             string           `json:"prompt"`
+	Events             []storedRunEvent `json:"events"`
+	Children           []storedChildRun `json:"children,omitempty"`
+	Failure            string           `json:"failure"`
+	Status             runtime.Status   `json:"status"`
+	Scheduled          bool             `json:"scheduled,omitempty"`
+	DeepResearch       bool             `json:"deep_research,omitempty"`
+	BackgroundResearch bool             `json:"background_research,omitempty"`
+	CreatedAt          string           `json:"created_at,omitempty"`
+	FinishedAt         string           `json:"finished_at,omitempty"`
+}
+
+type storedRunEvent struct {
+	publicRunEvent
+	Seq int `json:"seq"`
+}
+
+type storedChildRun struct {
+	ID     string           `json:"id"`
+	Title  string           `json:"title"`
+	Events []storedRunEvent `json:"events"`
+}
+
+var artifactMarker = regexp.MustCompile(`\[artifact:a-[A-Z2-7]+\]$`)
+
+// eventDisplay matches results against the current reply, since a later reply
+// can reuse a call ID. Keep the journal's full text for the workflow.
+type eventDisplay struct {
+	pending []agent.ToolCall
+}
+
+func (d *eventDisplay) event(e agent.Event, stripOtherResults bool) agent.Event {
+	switch e.Kind {
+	case agent.ModelReply:
+		d.pending = slices.Clone(e.ToolCalls)
+	case agent.ToolResult:
+		i := slices.IndexFunc(d.pending, func(call agent.ToolCall) bool { return call.ID == e.CallID })
+		var name string
+		if i >= 0 {
+			name = d.pending[i].Name
+			d.pending = slices.Delete(d.pending, i, i+1)
+		}
+		switch name {
+		case "web_search", "browse":
+			const limit = 1500
+			count := 0
+			for offset := range e.Text {
+				if count == limit {
+					e.Text = e.Text[:offset]
+					break
+				}
+				count++
+			}
+		default:
+			if stripOtherResults {
+				e.Text = artifactMarker.FindString(e.Text)
+			}
+		}
+	}
+	return e
 }
 
 func runTimestamp(t time.Time) string {
@@ -70,10 +123,7 @@ func (s *server) agentPage(w http.ResponseWriter, r *http.Request) {
 			WHEN 'failed' THEN COALESCE(r.failure, 'The run stopped without a reply.')
 			ELSE '' END, CASE WHEN r.status IN ('succeeded', 'failed') THEN COALESCE((
 				SELECT jsonb_agg(
-					CASE WHEN e.event->>'kind' = 'tool_result' THEN
-						(e.event - 'text') || jsonb_strip_nulls(jsonb_build_object(
-							'text', substring(e.event->>'text' FROM '\[artifact:a-[A-Z2-7]+\]$')))
-					ELSE e.event END ||
+					e.event ||
 					jsonb_strip_nulls(jsonb_build_object('seq', e.seq, 'assistant_message', m.body))
 					ORDER BY e.seq)
 				FROM run_events e LEFT JOIN run_assistant_messages(r.id) m USING (seq)
@@ -83,7 +133,15 @@ func (s *server) agentPage(w http.ResponseWriter, r *http.Request) {
 			COALESCE(convert_from(r.workflow_input, 'UTF8')::jsonb->>'workflow', ''), r.created_at,
 			CASE WHEN r.status IN ('succeeded', 'failed') THEN (
 				SELECT created_at FROM run_events WHERE run_id = r.id ORDER BY seq DESC LIMIT 1
-			) END
+			) END, COALESCE((
+				SELECT jsonb_agg(jsonb_build_object('id', child_id, 'title', title, 'events', events)
+					ORDER BY first_event, child_id)
+				FROM (
+					SELECT child_id, (array_agg(title ORDER BY seq))[1] AS title, min(created_at) AS first_event,
+						jsonb_agg(event || jsonb_build_object('seq', seq) ORDER BY seq) AS events
+					FROM run_child_events WHERE root_run_id = r.id GROUP BY child_id
+				) children
+			), '[]'::jsonb)
 			FROM agent_runs r
 			WHERE r.conversation_id = $1 AND r.user_id = $2 ORDER BY r.ordinal`, id, owner)
 		if err != nil {
@@ -95,8 +153,18 @@ func (s *server) agentPage(w http.ResponseWriter, r *http.Request) {
 			var raw, workflow string
 			var created time.Time
 			var finished *time.Time
-			if err := row.Scan(&run.ID, &run.Prompt, &raw, &run.Failure, &run.Events, &run.Scheduled, &run.BackgroundResearch, &workflow, &created, &finished); err != nil {
+			if err := row.Scan(&run.ID, &run.Prompt, &raw, &run.Failure, &run.Events, &run.Scheduled, &run.BackgroundResearch, &workflow, &created, &finished, &run.Children); err != nil {
 				return run, err
+			}
+			var display eventDisplay
+			for i := range run.Events {
+				run.Events[i].Event = display.event(run.Events[i].Event, true)
+			}
+			for _, child := range run.Children {
+				var display eventDisplay
+				for i := range child.Events {
+					child.Events[i].Event = display.event(child.Events[i].Event, false)
+				}
 			}
 			run.CreatedAt = runTimestamp(created)
 			if finished != nil {

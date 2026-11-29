@@ -131,7 +131,7 @@ func TestRunResumesAfterCrashWithoutRepeatingSteps(t *testing.T) {
 	}}
 	k := memkernel.New()
 	var appended []string // "seq:kind", as run_events would receive them
-	r := &Runner{Model: m, Tools: tools, Events: func(_ context.Context, runID string, seq int, e agent.Event) error {
+	r := &Runner{Model: m, Tools: tools, Events: func(_ context.Context, runID, _ string, seq int, e agent.Event) error {
 		appended = append(appended, fmt.Sprintf("%d:%s", seq, e.Kind))
 		return nil
 	}}
@@ -239,7 +239,7 @@ func approvalRun(t *testing.T, decide func(k *memkernel.Kernel)) (agent.State, [
 	r := &Runner{Model: m, Tools: tools, Limits: Limits{
 		MaxTurns: 8, MaxToolCalls: 8, MaxToolOutput: 1 << 10, StepTimeout: time.Minute,
 		ApprovalTimeout: 50 * time.Millisecond,
-	}, Events: func(_ context.Context, _ string, _ int, e agent.Event) error {
+	}, Events: func(_ context.Context, _, _ string, _ int, e agent.Event) error {
 		kinds = append(kinds, e.Kind.String())
 		return nil
 	}}
@@ -429,7 +429,7 @@ func TestAskUserWaitsForTheAnswer(t *testing.T) {
 			payload, _ := json.Marshal(c.answer)
 			_ = k.Signal(t.Context(), "r1", ApprovalSignal(2), payload) // event 2: approval_requested
 			var kinds []string
-			r := &Runner{Model: m, Tools: tool.Registry{tool.AskUser()}, Events: func(_ context.Context, _ string, _ int, e agent.Event) error {
+			r := &Runner{Model: m, Tools: tool.Registry{tool.AskUser()}, Events: func(_ context.Context, _, _ string, _ int, e agent.Event) error {
 				kinds = append(kinds, e.Kind.String())
 				return nil
 			}}
@@ -447,9 +447,7 @@ func TestAskUserWaitsForTheAnswer(t *testing.T) {
 	}
 }
 
-// research runs one child per task, each a full agent run without
-// ask_user/research/Write tools and without streamed events, and returns
-// their answers under the task titles.
+// Research children stream their own events and return titled findings.
 func TestResearchRunsSubagents(t *testing.T) {
 	var mu sync.Mutex
 	childTools := map[string][]string{}
@@ -465,6 +463,9 @@ func TestResearchRunsSubagents(t *testing.T) {
 				mu.Lock()
 				childTools[topic] = names
 				mu.Unlock()
+				if prompt.Role != "tool" {
+					return model.Response{ToolCalls: []model.ToolCall{toolCall("c1", "web_search", `{}`)}}
+				}
 				return model.Response{Content: "findings on " + topic}
 			}
 		}
@@ -474,16 +475,18 @@ func TestResearchRunsSubagents(t *testing.T) {
 		return model.Response{ToolCalls: []model.ToolCall{toolCall("r1", tool.ResearchName,
 			`{"tasks":[{"title":"A","prompt":"topic A"},{"title":"B","prompt":"topic B"}]}`)}}
 	})
-	reg := tool.Registry{tool.AskUser(), tool.Research(), tool.Typed("search", "", `{}`, func(context.Context, struct{}) (string, error) { return "", nil })}
-	var parentEvents int
-	r := &Runner{Model: m, Tools: reg, Events: func(_ context.Context, runID string, _ int, _ agent.Event) error {
-		if runID != "p1" {
-			t.Errorf("a subagent streamed an event as %s", runID)
-		}
-		parentEvents++
+	reg := tool.Registry{tool.AskUser(), tool.Research(), tool.Typed("web_search", "", `{}`, func(context.Context, struct{}) (string, error) {
+		return "found a source", nil
+	})}
+	appended := map[string][]eventInput{}
+	r := &Runner{Model: m, Tools: reg, Events: func(_ context.Context, runID, title string, seq int, e agent.Event) error {
+		mu.Lock()
+		appended[runID] = append(appended[runID], eventInput{RunID: runID, Title: title, Seq: seq, Event: e})
+		mu.Unlock()
 		return nil
 	}}
-	s, err := run(t, memkernel.New(), r, "p1", "compare A and B")
+	k := memkernel.New()
+	s, err := run(t, k, r, "p1", "compare A and B")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -495,12 +498,64 @@ func TestResearchRunsSubagents(t *testing.T) {
 		t.Fatalf("subagents run: %v", childTools)
 	}
 	for topic, names := range childTools {
-		if !slices.Equal(names, []string{"search"}) {
-			t.Errorf("subagent %q was offered %v, want only [search]", topic, names)
+		if !slices.Equal(names, []string{"web_search"}) {
+			t.Errorf("subagent %q was offered %v, want only [web_search]", topic, names)
 		}
 	}
-	if parentEvents != 4 { // user_message, model_reply, tool_result, model_reply
-		t.Errorf("parent events %d, want 4", parentEvents)
+	if len(appended["p1"]) != 4 || len(appended) != 3 {
+		t.Fatalf("expected parent and two child event streams, got %+v", appended)
+	}
+	children := map[string][]byte{}
+	titles := map[string]bool{"A": true, "B": true}
+	for id, events := range appended {
+		if id == "p1" {
+			continue
+		}
+		if !strings.HasPrefix(id, "p1/") || len(events) != 4 {
+			t.Fatalf("child %q events: %+v", id, events)
+		}
+		title := events[0].Title
+		if !titles[title] {
+			t.Fatalf("unexpected child title %q", title)
+		}
+		delete(titles, title)
+		for seq, kind := range []agent.EventKind{agent.UserMessage, agent.ModelReply, agent.ToolResult, agent.ModelReply} {
+			if e := events[seq]; e.Seq != seq || e.Title != title || e.Event.Kind != kind {
+				t.Fatalf("child %s event %d: %+v", id, seq, e)
+			}
+		}
+		if events[2].Event.Text != "found a source" {
+			t.Fatalf("child search result: %+v", events[2])
+		}
+		children[id], _ = json.Marshal(Input{Prompt: "topic " + title + subagentNote, Subagent: true, Title: title, StreamEvents: true})
+	}
+
+	const legacyID = "p1/legacy"
+	children[legacyID], _ = json.Marshal(Input{Prompt: "topic A" + subagentNote, Subagent: true, Title: "A"})
+	runChild := func(id string) {
+		t.Helper()
+		out, err := k.Run(t.Context(), id, WorkflowName, children[id])
+		var state agent.State
+		if err != nil || json.Unmarshal(out, &state) != nil || state.Status != agent.Done {
+			t.Fatalf("child %s did not finish: %s, %v", id, out, err)
+		}
+	}
+	runChild(legacyID)
+	if len(appended[legacyID]) != 0 {
+		t.Fatal("a child without StreamEvents recorded events")
+	}
+
+	k.Restart()
+	if replayed, err := run(t, k, r, "p1", "compare A and B"); err != nil || replayed.Status != agent.Done {
+		t.Fatalf("parent replay: %s, %v", replayed.Status, err)
+	}
+	for id := range children {
+		runChild(id)
+	}
+	for id, events := range appended {
+		if len(events) != 4 || id == legacyID {
+			t.Fatalf("replay recorded extra events for %s: %+v", id, events)
+		}
 	}
 }
 

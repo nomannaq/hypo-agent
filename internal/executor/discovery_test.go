@@ -50,7 +50,7 @@ func TestDiscoveryOffersToolsOnNextTurn(t *testing.T) {
 			var events []agent.Event
 			r := &Runner{WorkflowType: DiscoveryWorkflowName, Model: m, Tools: tool.Registry{
 				schedule, tool.WebSearch(tool.Searcher{}), tool.SearchTools(),
-			}, Events: func(_ context.Context, _ string, _ int, e agent.Event) error {
+			}, Events: func(_ context.Context, _, _ string, _ int, e agent.Event) error {
 				events = append(events, e)
 				return nil
 			}}

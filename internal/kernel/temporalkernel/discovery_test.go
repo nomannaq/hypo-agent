@@ -62,7 +62,7 @@ func TestDiscoveryReplaysOfferedSchemasAfterWorkerLoss(t *testing.T) {
 				}}}, nil
 			}
 		}),
-		Events: func(_ context.Context, _ string, _ int, e agent.Event) error {
+		Events: func(_ context.Context, _, _ string, _ int, e agent.Event) error {
 			if e.Kind == agent.ToolResult && e.CallID == "lookup" {
 				lookupEvents.Add(1)
 			}

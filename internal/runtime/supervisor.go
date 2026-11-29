@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
@@ -187,7 +188,21 @@ func (s Scheduler) advance(ctx context.Context, id string, from Status, event Ev
 	return err
 }
 
-// AppendEvent is the worker's event sink. Persist the final event and release
+// AppendStreamEvent routes child events without updating the root's lifecycle.
+func (s Scheduler) AppendStreamEvent(ctx context.Context, id, title string, seq int, e agent.Event) error {
+	root, _, child := strings.Cut(id, "/")
+	if !child {
+		return s.AppendEvent(ctx, id, seq, e)
+	}
+	_, err := s.DB.Exec(ctx, `WITH inserted AS (
+		INSERT INTO run_child_events (root_run_id, child_id, title, seq, event)
+		VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING RETURNING root_run_id
+	)
+	SELECT pg_notify('run_events', root_run_id) FROM inserted`, root, id, title, seq, e)
+	return err
+}
+
+// AppendEvent persists top-level events. Persist the final event and release
 // the slot atomically. Legacy rows have a null runtime status.
 func (s Scheduler) AppendEvent(ctx context.Context, id string, seq int, e agent.Event) error {
 	var event EventKind

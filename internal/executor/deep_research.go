@@ -297,7 +297,10 @@ func deepPlan(raw, question string) (string, []lane) {
 
 func (r *Runner) deepLanes(c kernel.Ctx, lanes []lane, catalog *skills.Catalog, requiredSources int, ordered bool) (string, string, agent.Usage, error) {
 	spawn := func(i int) (kernel.Future, error) {
-		input, err := json.Marshal(Input{Prompt: lanes[i].Prompt, Skills: catalog, Subagent: true})
+		// Temporal replay uses the recorded input for already-started lanes,
+		// so older children still have StreamEvents false.
+		input, err := json.Marshal(Input{Prompt: lanes[i].Prompt, Skills: catalog, Subagent: true,
+			Title: lanes[i].Title, StreamEvents: true})
 		if err != nil {
 			return nil, err
 		}
