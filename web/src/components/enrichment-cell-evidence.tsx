@@ -2,6 +2,7 @@ import { Info } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
     Dialog,
+    DialogClose,
     DialogContent,
     DialogDescription,
     DialogTitle,
@@ -19,14 +20,17 @@ export type EnrichmentCellResult = {
     year?: number;
     currency?: string;
     pay_type?: string;
+    identity_options?: { source: string; excerpt: string }[];
 };
 
 export function CellEvidence({
     cell,
     label,
+    onChooseIdentity,
 }: {
     cell: EnrichmentCellResult;
     label: string;
+    onChooseIdentity?: (source: string) => void;
 }) {
     return (
         <Dialog>
@@ -51,6 +55,45 @@ export function CellEvidence({
                         {cell.excerpt}
                     </blockquote>
                 )}
+                {cell.identity_options?.length ? (
+                    <ul className="max-h-60 space-y-3 overflow-y-auto">
+                        {cell.identity_options
+                            .filter(({ source }) =>
+                                /^https?:\/\//i.test(source),
+                            )
+                            .map(({ source, excerpt }) => (
+                                <li
+                                    key={source}
+                                    className="space-y-2 rounded-lg border p-3 text-sm"
+                                >
+                                    <p>{excerpt}</p>
+                                    <div className="flex flex-wrap items-center gap-2">
+                                        <a
+                                            href={source}
+                                            target="_blank"
+                                            rel="noreferrer noopener"
+                                            className="underline underline-offset-4"
+                                        >
+                                            Open profile
+                                        </a>
+                                        {onChooseIdentity && (
+                                            <DialogClose asChild>
+                                                <Button
+                                                    variant="secondary"
+                                                    size="sm"
+                                                    onClick={() =>
+                                                        onChooseIdentity(source)
+                                                    }
+                                                >
+                                                    Use this profile
+                                                </Button>
+                                            </DialogClose>
+                                        )}
+                                    </div>
+                                </li>
+                            ))}
+                    </ul>
+                ) : null}
                 {(cell.year || cell.currency || cell.pay_type) && (
                     <p className="text-sm text-muted-foreground">
                         {[cell.year, cell.currency, cell.pay_type]

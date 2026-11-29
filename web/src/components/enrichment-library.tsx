@@ -21,10 +21,19 @@ export type SavedSheet = {
     revision: number;
     document?: SheetDocument;
 };
+export type DiscoveryScope = {
+    kind: 'company' | 'people';
+    company?: string;
+    domain?: string;
+    role?: string;
+    location?: string;
+    industry?: string;
+};
 export type GridSelection = {
     mode: 'fill' | 'discover';
     row?: number;
     column?: number;
+    discovery?: DiscoveryScope;
 };
 export type EnrichmentJob = {
     id: string;

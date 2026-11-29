@@ -92,7 +92,7 @@ func readEnrichment(prompt string) (enrichmentTable, error) {
 	return readEnrichmentMode(prompt, true, false)
 }
 
-func readEnrichmentMode(prompt string, allowTSV, discover bool) (enrichmentTable, error) {
+func readEnrichmentMode(prompt string, allowTSV, discover bool, emptySeed ...bool) (enrichmentTable, error) {
 	preview, err := previewEnrichment(prompt, allowTSV)
 	if err != nil {
 		return enrichmentTable{}, err
@@ -112,10 +112,14 @@ func readEnrichmentMode(prompt string, allowTSV, discover bool) (enrichmentTable
 	}
 
 	hasBlanks, hasSeed := false, false
+	scopedDiscovery := len(emptySeed) > 0 && emptySeed[0]
 	for _, row := range preview.Rows {
 		if strings.TrimSpace(row[0]) == "" {
 			if discover && emptyEnrichmentRow(row) {
 				hasBlanks = true
+				continue
+			}
+			if scopedDiscovery {
 				continue
 			}
 			return enrichmentTable{}, fmt.Errorf("%w; each row must have an identifier", ErrEnrichmentInput)
@@ -123,7 +127,7 @@ func readEnrichmentMode(prompt string, allowTSV, discover bool) (enrichmentTable
 		hasSeed = true
 		hasBlanks = hasBlanks || len(missingFields(row)) > 0
 	}
-	if !hasSeed {
+	if !hasSeed && !scopedDiscovery {
 		return enrichmentTable{}, fmt.Errorf("%w; enter at least one example entity", ErrEnrichmentInput)
 	}
 	if !hasBlanks {
@@ -188,10 +192,11 @@ func (r *Runner) EnrichmentWorkflow(c kernel.Ctx, input []byte) ([]byte, error) 
 	if err := json.Unmarshal(input, &in); err != nil {
 		return nil, err
 	}
-	verifyFields := in.Workflow == EnrichmentWorkflowV5
+	scopedDiscovery := in.Workflow == EnrichmentWorkflowV6 && in.EnrichmentSelection.hasDiscoveryScope()
+	verifyFields := in.Workflow == EnrichmentWorkflowV5 || in.Workflow == EnrichmentWorkflowV6
 	strictDiscovery := in.Workflow == EnrichmentWorkflowV4 || verifyFields
 	discover := in.Workflow == EnrichmentWorkflowV3 || strictDiscovery
-	table, err := readEnrichmentMode(in.Prompt, in.Workflow == EnrichmentWorkflowV2 || discover, discover)
+	table, err := readEnrichmentMode(in.Prompt, in.Workflow == EnrichmentWorkflowV2 || discover, discover, scopedDiscovery)
 	if err != nil {
 		return nil, err
 	}
@@ -221,7 +226,11 @@ func (r *Runner) EnrichmentWorkflow(c kernel.Ctx, input []byte) ([]byte, error) 
 	if err := apply(agent.Event{Kind: agent.UserMessage, Text: in.Prompt}); err != nil {
 		return nil, err
 	}
-	if discover && (in.EnrichmentSelection == nil || in.EnrichmentSelection.Mode == "discover") {
+	if scopedDiscovery {
+		if err := discoverScopedPeople(c, table, &result, *in.EnrichmentSelection.Discovery, apply); err != nil {
+			return nil, err
+		}
+	} else if discover && (in.EnrichmentSelection == nil || in.EnrichmentSelection.Mode == "discover") {
 		if err := discoverEnrichmentRows(c, table, &result, strictDiscovery, in.EnrichmentDiscovered, apply); err != nil {
 			return nil, err
 		}
@@ -245,7 +254,7 @@ func (r *Runner) EnrichmentWorkflow(c kernel.Ctx, input []byte) ([]byte, error) 
 	}
 
 	if verifyFields {
-		if err := enrichGridRows(c, table, &result, in.EnrichmentSelection, rows, apply); err != nil {
+		if err := enrichGridRows(c, table, &result, in.EnrichmentSelection, rows, in.Workflow == EnrichmentWorkflowV6, apply); err != nil {
 			return nil, err
 		}
 	} else {

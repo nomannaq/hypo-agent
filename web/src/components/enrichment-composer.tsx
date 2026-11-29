@@ -11,6 +11,7 @@ import { Button } from '@/components/ui/button';
 import {
     EnrichmentLibrary,
     fetchEnrichmentJSON,
+    type DiscoveryScope,
     type EnrichmentJob,
     type GridSelection,
     type SavedSheet,
@@ -71,7 +72,11 @@ function usedColumns(table: Table, rows: number[]) {
     );
 }
 
-function prepareTable(table: Table, identifier: number) {
+function prepareTable(
+    table: Table,
+    identifier: number,
+    scopedDiscovery = false,
+) {
     const { headers, rows } = table;
     const columns = [
         identifier,
@@ -92,7 +97,10 @@ function prepareTable(table: Table, identifier: number) {
         new Set(names.map((name) => name.toLowerCase())).size !== names.length
     )
         throw new Error('Give every column a unique name of up to 120 bytes.');
-    if (!data.length || data.some((row) => !row[identifier].trim()))
+    if (
+        !scopedDiscovery &&
+        (!data.length || data.some((row) => !row[identifier].trim()))
+    )
         throw new Error(
             'Enter an identifying value in every row you want to enrich.',
         );
@@ -112,6 +120,74 @@ function prepareTable(table: Table, identifier: number) {
     if (encoder.encode(csv).length > 32 * 1024)
         throw new Error('The table exceeds the 32 KB input limit.');
     return { csv, columns };
+}
+
+const personHeaders = ['name', 'person', 'full name', 'employee', 'contact'];
+
+function suggestDiscoveryScope(
+    table: Table,
+    discovered: number[],
+    kind?: DiscoveryScope['kind'],
+): DiscoveryScope {
+    const seeds = table.rows.filter((_, index) => !discovered.includes(index));
+    const sharedValue = (
+        headers: string[],
+        normalize: (value: string) => string,
+    ) => {
+        const index = table.headers.findIndex((header) =>
+            headers.includes(header.trim().toLowerCase()),
+        );
+        if (index === -1) return '';
+        const values = [
+            ...new Set(
+                seeds
+                    .map((row) => normalize(row[index].trim()))
+                    .filter(Boolean),
+            ),
+        ];
+        return values.length === 1 ? values[0] : '';
+    };
+    const shared = (...headers: string[]) =>
+        sharedValue(headers, (value) => value);
+    const company = shared(
+        'company',
+        'company name',
+        'employer',
+        'organization',
+        'organisation',
+    );
+    const workDomain = sharedValue(
+        ['work email', 'business email'],
+        (value) => value.split('@')[1]?.toLowerCase() ?? '',
+    );
+    const domain =
+        shared('company domain', 'employer domain', 'company website') ||
+        (workDomain &&
+        ![
+            'gmail.com',
+            'outlook.com',
+            'hotmail.com',
+            'yahoo.com',
+            'icloud.com',
+            'proton.me',
+            'protonmail.com',
+            'live.com',
+        ].includes(workDomain)
+            ? workDomain
+            : '');
+    if (kind === 'company' || (!kind && (company || domain)))
+        return {
+            kind: 'company',
+            company,
+            domain,
+            location: shared('company location', 'location', 'city'),
+        };
+    return {
+        kind: 'people',
+        location: shared('person location', 'location', 'city'),
+        role: shared('role', 'title', 'job title', 'position'),
+        industry: shared('industry', 'sector'),
+    };
 }
 
 function waitForEnrichment(
@@ -258,6 +334,7 @@ export function EnrichmentComposer({
     const [finishedRows, setFinishedRows] = useState<number[]>([]);
     const [sheet, setSheet] = useState<SavedSheet>();
     const [scope, setScope] = useState('all');
+    const [discovery, setDiscovery] = useState<DiscoveryScope | 'examples'>();
     const [candidates, setCandidates] = useState<Candidate[]>([]);
     const [rejectedRows, setRejectedRows] = useState<number[]>([]);
     const [discoveredRows, setDiscoveredRows] = useState<number[]>([]);
@@ -299,7 +376,7 @@ export function EnrichmentComposer({
     function editCell(row: number, column: number, value: string) {
         const identityChanged =
             column === identifier ||
-            /^(company|employer|company domain|profile( url)?|linkedin( url)?)$/i.test(
+            /^(company|employer|company domain|profile( url)?|linkedin( url)?|public bio|bio url)$/i.test(
                 table.headers[column],
             );
         setEvidence((previous) => {
@@ -331,8 +408,52 @@ export function EnrichmentComposer({
         });
     }
 
+    const profileColumn = table.headers.findIndex((header) =>
+        ['profile', 'profile url', 'public bio', 'bio url'].includes(
+            header.trim().toLowerCase(),
+        ),
+    );
+    const canChooseIdentity =
+        !locked && (profileColumn >= 0 || table.headers.length < MAX_COLUMNS);
+
+    function chooseIdentity(row: number, source: string) {
+        if (!canChooseIdentity) return;
+        const headers =
+            profileColumn >= 0
+                ? table.headers
+                : [...table.headers, 'Public bio'];
+        const column = profileColumn >= 0 ? profileColumn : headers.length - 1;
+        const rows = table.rows.map((cells, index) =>
+            headers.map((_, field) =>
+                index === row && field === column
+                    ? source
+                    : (cells[field] ?? ''),
+            ),
+        );
+        setEvidence((previous) => {
+            const next = { ...previous };
+            for (const key of Object.keys(next)) {
+                if (key.startsWith(`${row}:`)) {
+                    if (next[key].identity_options?.length) delete next[key];
+                    else if (next[key].value)
+                        next[key] = {
+                            status: 'Review needed after identity change',
+                            stale: true,
+                        };
+                }
+            }
+            delete next[`${row}:${column}`];
+            return next;
+        });
+        updateTable({ headers, rows });
+        setStatus(
+            'Profile selected. Fill fields to verify the remaining details.',
+        );
+    }
+
     function resizeRows(count: number) {
         setScope('all');
+        setDiscovery(undefined);
         setEvidence((previous) =>
             Object.fromEntries(
                 Object.entries(previous).filter(
@@ -466,12 +587,28 @@ export function EnrichmentComposer({
                     },
                 ];
             });
-            setRejectedRows([]);
-            setCandidates(found);
-            const unavailable = rows.some(
-                (row) => row[0]?.status === 'Discovery unavailable',
+            setRejectedRows(
+                found
+                    .filter(
+                        ({ cells }) =>
+                            cells[base.identifier]?.status ===
+                            'Possible duplicate',
+                    )
+                    .map(({ row }) => row),
             );
-            if (unavailable) setError('Tavily could not complete discovery.');
+            setCandidates(found);
+            const unavailable = rows.find((row) =>
+                [
+                    'Discovery unavailable',
+                    'Confirm the official company domain',
+                ].includes(row[0]?.status ?? ''),
+            )?.[0]?.status;
+            if (unavailable === 'Discovery unavailable')
+                setError('Tavily could not complete discovery.');
+            else if (unavailable)
+                setError(
+                    'Enter the official company domain in Discovery scope and try again.',
+                );
             else if (!found.length)
                 setStatus('No additional matching entities were verified.');
             return;
@@ -641,7 +778,10 @@ export function EnrichmentComposer({
         }
     }
 
-    async function submitTable(mode: Selection['mode']) {
+    async function submitTable(
+        mode: Selection['mode'],
+        discoveryScope?: DiscoveryScope,
+    ) {
         if (pending.current) return;
         const controller = new AbortController();
         const { signal } = controller;
@@ -650,7 +790,7 @@ export function EnrichmentComposer({
         setError('');
         setStatus('');
         try {
-            const selection: Selection = { mode };
+            const selection: Selection = { mode, discovery: discoveryScope };
             if (mode === 'fill' && scope.startsWith('row:'))
                 selection.row = Number(scope.slice(4));
             const targetColumn =
@@ -679,7 +819,11 @@ export function EnrichmentComposer({
                     }),
                 ),
             };
-            const { csv, columns } = prepareTable(requestTable, identifier);
+            const { csv, columns } = prepareTable(
+                requestTable,
+                identifier,
+                !!discoveryScope,
+            );
             if (targetColumn !== undefined)
                 selection.column = columns.indexOf(targetColumn);
             const payload = {
@@ -993,6 +1137,15 @@ export function EnrichmentComposer({
                                                         ]
                                                     }
                                                     label={`Row ${rowIndex + 1}, ${table.headers[column]}`}
+                                                    onChooseIdentity={
+                                                        canChooseIdentity
+                                                            ? (source) =>
+                                                                  chooseIdentity(
+                                                                      rowIndex,
+                                                                      source,
+                                                                  )
+                                                            : undefined
+                                                    }
                                                 />
                                             )}
                                         {cellPending(
@@ -1127,7 +1280,24 @@ export function EnrichmentComposer({
                                 row.some((value) => value.trim()),
                             )
                         }
-                        onClick={() => void submitTable('discover')}
+                        onClick={() => {
+                            if (
+                                personHeaders.includes(
+                                    table.headers[identifier]
+                                        .trim()
+                                        .toLowerCase(),
+                                )
+                            ) {
+                                setDiscovery(
+                                    suggestDiscoveryScope(
+                                        table,
+                                        discoveredRows,
+                                    ),
+                                );
+                            } else {
+                                void submitTable('discover');
+                            }
+                        }}
                     >
                         Find similar entities
                     </Button>
@@ -1141,6 +1311,133 @@ export function EnrichmentComposer({
                     </Button>
                 </div>
             </div>
+            <Dialog
+                open={discovery !== undefined}
+                onOpenChange={(open) => {
+                    if (!open) setDiscovery(undefined);
+                }}
+            >
+                <DialogContent>
+                    <DialogTitle>Discovery scope</DialogTitle>
+                    <DialogDescription>
+                        Choose what should connect the people or entities found.
+                    </DialogDescription>
+                    {discovery && (
+                        <form
+                            className="grid gap-3"
+                            onSubmit={(event) => {
+                                event.preventDefault();
+                                const selected =
+                                    discovery === 'examples'
+                                        ? undefined
+                                        : { kind: discovery.kind };
+                                if (selected && discovery !== 'examples') {
+                                    Object.assign(
+                                        selected,
+                                        Object.fromEntries(
+                                            Object.entries(discovery).map(
+                                                ([key, value]) => [
+                                                    key,
+                                                    value?.trim(),
+                                                ],
+                                            ),
+                                        ),
+                                    );
+                                }
+                                setDiscovery(undefined);
+                                void submitTable('discover', selected);
+                            }}
+                        >
+                            <label className="grid gap-1 text-sm">
+                                Find
+                                <select
+                                    className="rounded-md border bg-background p-2"
+                                    value={
+                                        discovery === 'examples'
+                                            ? 'examples'
+                                            : discovery.kind
+                                    }
+                                    onChange={(event) => {
+                                        const kind = event.target.value;
+                                        setDiscovery(
+                                            kind === 'company' ||
+                                                kind === 'people'
+                                                ? suggestDiscoveryScope(
+                                                      table,
+                                                      discoveredRows,
+                                                      kind,
+                                                  )
+                                                : 'examples',
+                                        );
+                                    }}
+                                >
+                                    <option value="company">
+                                        People at a company
+                                    </option>
+                                    <option value="people">
+                                        People matching criteria
+                                    </option>
+                                    <option value="examples">
+                                        Other entities like my examples
+                                    </option>
+                                </select>
+                            </label>
+                            {discovery !== 'examples' &&
+                                (discovery.kind === 'company'
+                                    ? [
+                                          ['company', 'Company'],
+                                          ['domain', 'Official domain'],
+                                          ['location', 'Company location'],
+                                      ]
+                                    : [
+                                          ['role', 'Role'],
+                                          ['industry', 'Industry'],
+                                          ['location', 'Location'],
+                                      ]
+                                ).map(([field, label]) => {
+                                    const key = field as Exclude<
+                                        keyof DiscoveryScope,
+                                        'kind'
+                                    >;
+                                    return (
+                                        <label
+                                            key={field}
+                                            className="grid gap-1 text-sm"
+                                        >
+                                            {label}
+                                            <input
+                                                className="rounded-md border bg-background p-2"
+                                                maxLength={100}
+                                                value={discovery[key] ?? ''}
+                                                onChange={(event) =>
+                                                    setDiscovery({
+                                                        ...discovery,
+                                                        [key]: event.target
+                                                            .value,
+                                                    })
+                                                }
+                                            />
+                                        </label>
+                                    );
+                                })}
+                            <Button
+                                type="submit"
+                                disabled={
+                                    discovery !== 'examples' &&
+                                    !(discovery.kind === 'company'
+                                        ? discovery.company?.trim() ||
+                                          discovery.domain?.trim()
+                                        : discovery.role?.trim() ||
+                                          discovery.industry?.trim() ||
+                                          discovery.location?.trim())
+                                }
+                            >
+                                Start discovery
+                            </Button>
+                        </form>
+                    )}
+                </DialogContent>
+            </Dialog>
             <Dialog
                 open={candidates.length > 0}
                 onOpenChange={(open) => {
@@ -1173,7 +1470,19 @@ export function EnrichmentComposer({
                                             )
                                         }
                                     />
-                                    {cells[identifier]?.value}
+                                    <span>
+                                        {cells[identifier]?.value}
+                                        {cells[identifier]?.status && (
+                                            <span className="block text-xs text-amber-700 dark:text-amber-300">
+                                                {cells[identifier]?.status}
+                                            </span>
+                                        )}
+                                        {cells[identifier]?.excerpt && (
+                                            <span className="block text-xs text-muted-foreground">
+                                                {cells[identifier].excerpt}
+                                            </span>
+                                        )}
+                                    </span>
                                 </label>
                                 {/^https?:\/\//i.test(
                                     cells[identifier]?.source ?? '',

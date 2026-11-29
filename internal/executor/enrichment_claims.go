@@ -63,7 +63,7 @@ func compensationField(header string) bool {
 	return strings.Contains(header, "salary") || strings.Contains(header, "compensation") || header == "pay" || header == "income"
 }
 
-func (result *EnrichmentResult) verifyClaims(c kernel.Ctx, step string, row int, inputs []string, columns []int, task tool.ResearchTask) error {
+func (result *EnrichmentResult) verifyClaims(c kernel.Ctx, step string, row int, inputs []string, columns []int, task tool.ResearchTask, scopedEvidence bool) error {
 	if task.Status != "completed" {
 		return nil
 	}
@@ -73,6 +73,8 @@ func (result *EnrichmentResult) verifyClaims(c kernel.Ctx, step string, row int,
 	}
 	entity := inputs[0]
 	employer, profile, domain, personName := "", "", "", ""
+	var clues []string
+	var workEmail string
 	person := slices.Contains([]string{"person", "full name", "employee", "profile", "profile url", "linkedin", "linkedin url"}, strings.ToLower(result.Headers[0]))
 	for i, header := range result.Headers {
 		value := inputs[i]
@@ -83,13 +85,40 @@ func (result *EnrichmentResult) verifyClaims(c kernel.Ctx, step string, row int,
 			if i != 0 && value != "" {
 				employer = enrichmentEmployerName(value)
 			}
+			person = person || (scopedEvidence && i != 0 && personIdentifier(result.Headers[0]))
+		case "company name":
+			if scopedEvidence && i != 0 && personIdentifier(result.Headers[0]) {
+				employer = enrichmentEmployerName(value)
+				person = true
+			}
+		case "work email", "business email":
+			if scopedEvidence {
+				workEmail = strings.ToLower(value)
+				person = person || personIdentifier(result.Headers[0])
+			}
 		case "profile", "profile url", "linkedin", "linkedin url":
 			profile = value
+		case "public bio", "bio url":
+			if scopedEvidence {
+				profile = value
+			}
 		case "company domain", "employer domain":
 			domain = value
 		case "role", "job title", "title":
 			person = person || strings.EqualFold(result.Headers[0], "name")
 		}
+		if scopedEvidence && value != "" {
+			switch strings.ToLower(header) {
+			case "role", "job title", "title", "position", "location", "city", "person location", "project", "school":
+				if normalized := personWords(value); normalized != "" && !slices.Contains(clues, normalized) {
+					clues = append(clues, normalized)
+				}
+				person = person || personIdentifier(result.Headers[0])
+			}
+		}
+	}
+	if scopedEvidence && employer != "" && personIdentifier(result.Headers[0]) {
+		person = true
 	}
 	if employer == "" {
 		employer = domain
@@ -105,12 +134,34 @@ func (result *EnrichmentResult) verifyClaims(c kernel.Ctx, step string, row int,
 			continue
 		}
 		if cell.Value == "" {
+			if scopedEvidence && person && employer == "" && profile == "" && workEmail == "" && len(clues) < 2 && cell.Status == cellMissing {
+				cell.Status = "Identity needs review. Add a company, public bio, or another known detail."
+			}
 			continue
 		}
 		excerpt := strings.TrimSpace(field.Excerpt)
 		claim := EnrichmentClaim{URL: cell.Source, Value: cell.Value, Excerpt: excerpt}
 		if person {
 			switch {
+			case scopedEvidence:
+				quote := personWords(excerpt)
+				matchingClues := 0
+				for _, clue := range clues {
+					if discoveryContains(quote, clue) {
+						matchingClues++
+					}
+				}
+				sameBio := samePublicPersonProfile(profile, cell.Source)
+				sameEmail := workEmail != "" && discoveryContains(quote, personWords(workEmail))
+				identityAnchor := sameBio || sameEmail || matchingClues >= 2
+				if employer != "" {
+					identityAnchor = discoveryContains(quote, personWords(employer)) || sameBio || sameEmail
+				}
+				if blockedPeopleSource(cell.Source) || !identityAnchor || !discoveryContains(quote, personWords(entity)) {
+					*cell = EnrichmentCell{Status: "Identity needs review. Add a company, public bio, or another known detail."}
+					continue
+				}
+				claim.Entity = entity
 			case employer != "" && entity != "":
 				claim.Entity, claim.Employer = entity, employer
 			case sameEnrichmentProfile(profile, cell.Source):
@@ -174,20 +225,27 @@ func sameEnrichmentProfile(profile, source string) bool {
 
 // EnrichmentSelection scopes a grid run using zero-based row and wire column indexes.
 type EnrichmentSelection struct {
-	Mode   string `json:"mode"`
-	Row    *int   `json:"row,omitempty"`
-	Column *int   `json:"column,omitempty"`
+	Mode      string               `json:"mode"`
+	Row       *int                 `json:"row,omitempty"`
+	Column    *int                 `json:"column,omitempty"`
+	Discovery *EnrichmentDiscovery `json:"discovery,omitempty"`
 }
 
 func ValidateEnrichmentSelection(prompt string, selection *EnrichmentSelection) error {
 	if selection == nil {
 		return ValidateEnrichmentGrid(prompt)
 	}
-	table, err := readEnrichmentMode(prompt, true, true)
+	if selection.Discovery != nil && (!selection.hasDiscoveryScope() || !selection.Discovery.valid()) {
+		return fmt.Errorf("%w; enter a company or at least one discovery criterion", ErrEnrichmentInput)
+	}
+	table, err := readEnrichmentMode(prompt, true, true, selection.hasDiscoveryScope())
 	if err != nil {
 		return err
 	}
 	if selection.Mode == "discover" && selection.Row == nil && selection.Column == nil {
+		if selection.hasDiscoveryScope() && !personIdentifier(table.headers[0]) {
+			return fmt.Errorf("%w; match by a Name or Person column to discover people", ErrEnrichmentInput)
+		}
 		for _, row := range table.rows {
 			if emptyEnrichmentRow(row) {
 				return nil
@@ -205,6 +263,10 @@ func ValidateEnrichmentSelection(prompt string, selection *EnrichmentSelection) 
 		}
 	}
 	return fmt.Errorf("%w; the selected area has no eligible blank cells", ErrEnrichmentInput)
+}
+
+func personIdentifier(header string) bool {
+	return slices.Contains([]string{"name", "person", "full name", "employee", "contact"}, strings.ToLower(header))
 }
 
 func (selection *EnrichmentSelection) fields(row int, columns []int) []int {
@@ -287,4 +349,68 @@ func (result *EnrichmentResult) fillCompanyRegistry(c kernel.Ctx, step string, r
 		result.Rows[row][column] = EnrichmentCell{Value: value, Source: found.Source, Provider: "Wikidata", CheckedAt: c.Now().UTC().Format("2006-01-02")}
 	}
 	return remaining, nil
+}
+
+func hasEnrichmentIdentityAnchor(headers, row []string) bool {
+	for column, header := range headers {
+		if row[column] == "" {
+			continue
+		}
+		switch strings.ToLower(header) {
+		case "company", "company name", "employer", "organization", "organisation", "work email", "business email":
+			return true
+		}
+		if isPersonProfileColumn(header) && samePublicPersonProfile(row[column], row[column]) {
+			return true
+		}
+	}
+	return false
+}
+
+const identityOptionsField = "identity_candidates"
+
+func requestIdentityOptions(request *tool.ResearchRequest) {
+	request.Input += " Also return identity_candidates: up to three plausible public biographies for this name that fit any supplied clues, each with its exact URL and a short copied excerpt naming the person and their professional context. Exclude results that contradict supplied details and omit directory pages. An empty array is valid. If multiple plausible people remain, leave every requested value blank so the user can choose."
+	request.OutputSchema["properties"].(map[string]any)[identityOptionsField] = map[string]any{
+		"type": "array", "description": "Plausible public biographies for review",
+		"items": map[string]any{
+			"type": "object", "required": []string{"source", "excerpt"},
+			"properties": map[string]any{
+				"source":  map[string]string{"type": "string", "description": "Exact professional biography URL"},
+				"excerpt": map[string]string{"type": "string", "description": "A copied biographical excerpt that names this person"},
+			},
+		},
+	}
+	request.OutputSchema["required"] = append(request.OutputSchema["required"].([]string), identityOptionsField)
+}
+
+func reviewEnrichmentIdentity(c kernel.Ctx, step, name string, task tool.ResearchTask, researchErr error) (tool.ResearchTask, []EnrichmentIdentityOption, error) {
+	var content map[string]json.RawMessage
+	if researchErr != nil || task.Status != "completed" || json.Unmarshal(task.Content, &content) != nil {
+		return task, nil, researchErr
+	}
+	var candidates []EnrichmentIdentityOption
+	_ = json.Unmarshal(content[identityOptionsField], &candidates)
+	delete(content, identityOptionsField)
+	task.Content, _ = json.Marshal(content)
+	var verified []EnrichmentIdentityOption
+	sources := enrichmentSources(task)
+	for index, candidate := range candidates[:min(3, len(candidates))] {
+		if !sources[candidate.Source] || !samePublicPersonProfile(candidate.Source, candidate.Source) ||
+			len(candidate.Excerpt) > 480 || !discoveryContains(personWords(candidate.Excerpt), personWords(name)) ||
+			slices.ContainsFunc(verified, func(option EnrichmentIdentityOption) bool {
+				return samePublicPersonProfile(option.Source, candidate.Source)
+			}) {
+			continue
+		}
+		page, err := kernel.Call(c, fmt.Sprintf("%s/identity/%d", step, index), enrichmentRead, candidate.Source)
+		if fatal(err) {
+			return task, nil, err
+		}
+		if err == nil && page.URL != "" && discoveryContains(personWords(page.Text), personWords(candidate.Excerpt)) {
+			candidate.Source = page.URL
+			verified = append(verified, candidate)
+		}
+	}
+	return task, verified, nil
 }
