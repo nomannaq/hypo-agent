@@ -108,6 +108,7 @@ var errDeepBlank = errors.New("writing stage produced no visible text")
 
 func (r *Runner) deepResearch(c kernel.Ctx, history []agent.Message, catalog *skills.Catalog, apply func(agent.Event) error, recoverBlank, ordered bool, opener string) error {
 	question := history[len(history)-1].Text
+	const reportFormat = "Start with a one-paragraph bottom line. Answer in the first sentence without a preamble. Use short sections with ## or ### headings and 2–4 sentence paragraphs. Use tables for multi-attribute comparisons, numbered lists only for sequences or rankings, bullets with bold lead-ins for parallel points, and prose for narrative or advice. Fence only code or commands and tag the language. Bold key terms or decisive numbers sparingly. Skip emoji. Link claims inline with short descriptive labels. Skip link dumps. An optional short Sources section must be a Markdown list with one source per line. End with a short section on uncertainty and evidence gaps."
 	var plan []lane
 	var scoped, evidence, depth, draft, review, final string
 	modelStep := func(name, instructions, compact string, result *string) (string, agent.Usage, error) {
@@ -195,8 +196,9 @@ func (r *Runner) deepResearch(c kernel.Ctx, history []agent.Message, catalog *sk
 			return notice, usage, err
 		}},
 		{"draft", func() (string, agent.Usage, error) {
-			notice, usage, err := modelStep("draft", "Draft a sourced answer to the user's research question. Explain the strongest evidence on both sides and distinguish facts from inferences. Give direct URLs with each material claim. Use only the findings below.\n\nScope\n"+scoped+"\n\nInitial findings\n"+evidence+"\n\nFollow-up findings\n"+depth,
-				"Write a concise sourced draft using these findings. Give the draft text directly and state any limitations.\n\nScope\n"+deepExcerpt(scoped, 2000)+
+			const instructions = "Draft a sourced answer using only these findings. Weigh the strongest evidence on both sides and distinguish facts from inferences. "
+			notice, usage, err := modelStep("draft", instructions+reportFormat+"\n\nScope\n"+scoped+"\n\nInitial findings\n"+evidence+"\n\nFollow-up findings\n"+depth,
+				instructions+reportFormat+"\n\nScope\n"+deepExcerpt(scoped, 2000)+
 					"\n\nEvidence\n"+deepExcerpt(evidence, 6000)+"\n\nFollow-up\n"+deepExcerpt(depth, 4000), &draft)
 			if errors.Is(err, errDeepBlank) {
 				draft = "The drafting model returned no text. Review the source findings directly."
@@ -216,8 +218,9 @@ func (r *Runner) deepResearch(c kernel.Ctx, history []agent.Message, catalog *sk
 			if audit == "" {
 				audit = "Both reviewers were unavailable. Disclose that independent review could not be completed."
 			}
-			notice, usage, err := modelStep("report", "Write the final answer to the user's question. Revise the draft using the independent reviews. Remove or qualify findings the evidence does not support. Cite only URLs listed under Pages opened by this worker. Explain uncertainty and evidence gaps. If review coverage is limited, say which claims could not be checked. Return only the report.\n\nDraft\n"+draft+"\n\nReviews\n"+audit+"\n\nEvidence\n"+evidence+"\n\nFollow-up\n"+depth,
-				"Write a concise final report. Resolve the review findings and cite only pages opened by the workers. Return the report text directly.\n\nReviews\n"+deepExcerpt(audit, 5000)+
+			const instructions = "Write the final answer to the user's question. Use the reviews to remove or qualify unsupported claims. Cite only URLs listed under Pages opened by this worker. Include any unchecked claims in the closing section. Return only the report. "
+			notice, usage, err := modelStep("report", instructions+reportFormat+"\n\nDraft\n"+draft+"\n\nReviews\n"+audit+"\n\nEvidence\n"+evidence+"\n\nFollow-up\n"+depth,
+				instructions+reportFormat+"\n\nReviews\n"+deepExcerpt(audit, 5000)+
 					"\n\nDraft\n"+deepExcerpt(draft, 4000)+"\n\nEvidence\n"+deepExcerpt(evidence, 5000)+"\n\nFollow-up\n"+deepExcerpt(depth, 3500), &final)
 			if errors.Is(err, errDeepBlank) {
 				final = "# Research notes\n\nThe model did not produce a final synthesis after two attempts. The notes below preserve the findings and the review feedback.\n\n# Initial evidence\n" + evidence + "\n\n# Follow-up\n" + depth + "\n\n# Reviews\n" + audit

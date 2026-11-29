@@ -60,8 +60,11 @@ func TestDeepResearchRecoversBlankWriting(t *testing.T) {
 					if req.MaxTokens != 16384 || !strings.Contains(last.Content, "## Citation review") {
 						t.Errorf("final report did not receive its token limit and review")
 					}
+					if !strings.Contains(last.Content, "Start with a one-paragraph bottom line.") {
+						t.Errorf("final report instructions lack the bottom-line-first rule")
+					}
 					return blank
-				case strings.Contains(last.Content, "Write a concise sourced draft"):
+				case strings.Contains(last.Content, "\n\nDraft a sourced answer"):
 					retries.Add(1)
 					if len(last.Content) >= draftSize || len(req.Messages) != 2 || !strings.Contains(last.Content, source) {
 						t.Errorf("draft retry did not compact the prompt while keeping sources")
@@ -70,7 +73,7 @@ func TestDeepResearchRecoversBlankWriting(t *testing.T) {
 						return filled("Draft from " + source)
 					}
 					return blank
-				case strings.Contains(last.Content, "Write a concise final report"):
+				case strings.Contains(last.Content, "\n\nWrite the final answer"):
 					retries.Add(1)
 					if len(last.Content) >= reportSize || !strings.Contains(last.Content, "## Citation review") {
 						t.Errorf("report retry did not compact the prompt while retaining reviews")
